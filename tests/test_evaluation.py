@@ -363,7 +363,7 @@ def scripted(*plans):
     return lambda obs: next(actions, 1)
 
 
-# Segment 0: long, reversal to short, flat; Segment 1 ends long (forced flatten)
+# Segment 0: long, reversal to short, flat; Segment 1 ends long (the final flatten)
 BUSY_SEGS = [(0, 60), (80, 140), (150, 160)]
 BUSY_PLANS = ([1, 2, 2, 0, 0, 1] + [1] * 29, [1] * 30 + [0, 2, 2, 2, 2])
 
@@ -376,7 +376,7 @@ def busy():
     return spread_env(BUSY_SEGS, {b: 1.0 + b % 7 for b in range(400)})
 
 
-def test_warm_up_rows_have_no_action_or_reward_and_the_last_row_is_flat():
+def test_warm_up_and_last_rows_have_no_action_reward_or_time_in_position():
     trace = traced(busy(), busy_policy()).trace.to_pydict()
     for seg, start in ((0, 0), (1, 60)):
         rows = range(start, start + 60)
@@ -384,11 +384,14 @@ def test_warm_up_rows_have_no_action_or_reward_and_the_last_row_is_flat():
         assert all(trace["segment"][r] == seg for r in rows)
         assert [trace["action"][r] for r in warm] == [None] * N
         assert [trace["reward"][r] for r in warm] == [None] * N
+        assert [trace["time_in_position"][r] for r in warm] == [None] * N
         assert [trace["position"][r] for r in warm] == [0.0] * N
         assert None not in [trace["action"][r] for r in acts]
         assert None not in [trace["reward"][r] for r in acts]
+        assert None not in [trace["time_in_position"][r] for r in acts]
         assert trace["action"][last] is None
         assert trace["reward"][last] is None
+        assert trace["time_in_position"][last] is None  # no decision there
         assert trace["position"][last] == 0.0
     actions = ["flat", "long", "long", "short", "short", "flat"]
     assert trace["action"][N : N + 6] == actions
@@ -448,6 +451,7 @@ def test_trace_time_is_utc_and_parquet_round_trips_nulls_and_timestamps(tmp_path
     assert back.equals(trace)
     assert back.column("action").null_count == 2 * (N + 1)
     assert back.column("reward").null_count == 2 * (N + 1)
+    assert back.column("time_in_position").null_count == 2 * (N + 1)
 
 
 def test_score_without_times_records_no_trace():

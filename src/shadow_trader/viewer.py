@@ -3,7 +3,7 @@
 :func:`write_viewer` is the one entry point: it takes the per-Bar trace
 (:attr:`evaluation.Score.trace`, see :data:`evaluation.TRACE_SCHEMA`) and
 writes one self-contained HTML page (apart from the chart library, see ADR
-0001).
+0001). Each Bar is drawn as a candle; "candle" means only that glyph.
 
 Python derives every mark the page draws, so all domain arithmetic is here and
 the page's JS only lays out, hovers and navigates. The page gets two embedded
@@ -28,6 +28,8 @@ from pathlib import Path
 
 import pyarrow as pa
 
+from shadow_trader.env import POSITION_NAMES
+
 TEMPLATE = Path(__file__).with_name("viewer_template.html")
 
 Columns = dict[str, list]  # the trace, one list per column
@@ -50,17 +52,30 @@ def _segment_rows(cols: Columns) -> list[tuple[int, int]]:
     return list(zip(starts, [s - 1 for s in starts[1:]] + [len(seg) - 1], strict=True))
 
 
-def segments(cols: Columns) -> list[dict]:
+def _follows_in_segment(cols: Columns, k: int) -> bool:
+    """Whether row ``k`` has a previous row in the same Segment."""
+    return k > 0 and cols["segment"][k - 1] == cols["segment"][k]
+
+
+def _where_decided(cols: Columns, values: list) -> list:
+    """``values`` at Action rows, None on Warm-up and last Bars (nothing decided)."""
+    return [
+        v if a is not None else None
+        for v, a in zip(values, cols["action"], strict=True)
+    ]
+
+
+def segment_extents(cols: Columns) -> list[dict]:
     """Each Segment's extent, from its first (Warm-up) Bar to its last, and label.
 
-    The label numbers Segments from 1 within the test period and gives the
-    first Bar's UTC day, e.g. ``S12 · Mon 18 Aug``.
+    The label gives the trace's 0-based Segment index (the ``segment`` column)
+    and the first Bar's UTC day, e.g. ``S12 · Mon 18 Aug``.
     """
     out = []
     for first, last in _segment_rows(cols):
         index = cols["segment"][first]
         day = datetime.fromtimestamp(cols["time"][first], UTC)
-        label = f"S{index + 1} · {day:%a} {day.day} {day:%b}"
+        label = f"S{index} · {day:%a} {day.day} {day:%b}"
         out.append({"segment": index, "from": first, "to": last, "label": label})
     return out
 
@@ -76,33 +91,31 @@ def warm_up(cols: Columns) -> list[bool]:
     return flags
 
 
-# --- Positions: the earning-Bar anchor puts row k's Position on candle k+1 ----
-
-SIDES = {1.0: "long", -1.0: "short"}  # a held Position -> its side's name
+# --- Positions: the earning-Bar anchor puts row k's Position on Bar k+1 -------
 
 
 def held(cols: Columns) -> list[float]:
-    """Per candle, the Position held over it: the previous row's, in its Segment.
+    """Per Bar, the Position held over it: the previous row's, in its Segment.
 
-    A Segment's first candle is flat (nothing was chosen before it).
+    A Segment's first Bar is flat (nothing was chosen before it).
     """
-    pos, seg = cols["position"], cols["segment"]
+    pos = cols["position"]
     return [
-        pos[k - 1] if k > 0 and seg[k - 1] == seg[k] else 0.0 for k in range(len(pos))
+        pos[k - 1] if _follows_in_segment(cols, k) else 0.0 for k in range(len(pos))
     ]
 
 
 def bands(cols: Columns) -> list[dict]:
-    """One band per run of candles held long or short, ``from``/``to`` inclusive.
+    """One band per run of Bars held long or short, ``from``/``to`` inclusive.
 
-    A direct reversal ends one band and starts the next on the following candle.
+    A direct reversal ends one band and starts the next on the following Bar.
     No band while flat.
     """
     out: list[dict] = []
     for k, p in enumerate(held(cols)):
         if p == 0.0:
             continue
-        side = SIDES[p]
+        side = POSITION_NAMES[p]
         if out and out[-1]["to"] == k - 1 and out[-1]["side"] == side:
             out[-1]["to"] = k
         else:
@@ -111,20 +124,23 @@ def bands(cols: Columns) -> list[dict]:
 
 
 def reversals(cols: Columns) -> list[dict]:
-    """A divider where a band switches side with no flat candle between.
+    """A divider where a band switches side with no flat Bar between.
 
-    ``at`` is the first candle the new Position earned; ``side`` is its side.
+    ``at`` is the first Bar the new Position earned; ``side`` is its side.
     """
     h = held(cols)
     return [
-        {"at": k, "side": SIDES[h[k]]} for k in range(1, len(h)) if h[k - 1] * h[k] < 0
+        {"at": k, "side": POSITION_NAMES[h[k]]}
+        for k in range(1, len(h))
+        if h[k - 1] * h[k] < 0
     ]
 
 
-def forced_flat(cols: Columns) -> list[int]:
+def final_flatten(cols: Columns) -> list[int]:
     """The last Bar of each Segment whose last Action row held a Position.
 
-    There the final flatten closed it, not the Agent.
+    There the final flatten closed it, not the Agent; the page marks it
+    ``forced flat``.
     """
     return [last for _, last in _segment_rows(cols) if cols["position"][last - 1]]
 
@@ -133,7 +149,8 @@ def changes(cols: Columns) -> list[dict]:
     """Each Position change, at the row whose close made it, with its kind.
 
     ``kind`` is ``entry``, ``exit``, ``reversal`` or ``forced final flatten``
-    (at a Segment's last Bar, where no Action closed the Position).
+    (the final flatten, at a Segment's last Bar, where no Action closed the
+    Position).
     """
     pos, action, h = cols["position"], cols["action"], held(cols)
     out = []
@@ -153,16 +170,17 @@ def changes(cols: Columns) -> list[dict]:
 def includes_final_flatten(cols: Columns) -> list[int]:
     """The last Action rows whose Reward and ``cost_charged`` include the final flatten.
 
-    That is, those that still held a Position: the row before a forced flat point.
+    That is, those that still held a Position: the row before each
+    :func:`final_flatten` Bar.
     """
-    return [last - 1 for last in forced_flat(cols)]
+    return [last - 1 for last in final_flatten(cols)]
 
 
 def cumulative_net(cols: Columns) -> list[float]:
-    """Per candle, the net pips earned over the whole test period up to and with it.
+    """Per Bar, the net pips earned over the whole test period up to and with it.
 
-    Row ``k``'s Reward is earned over candle ``k+1``, so candle ``k`` sums the
-    Rewards of rows before it; the last candle's value is the period's net pips.
+    Row ``k``'s Reward is earned over Bar ``k+1``, so Bar ``k`` sums the
+    Rewards of rows before it; the last Bar's value is the period's net pips.
     """
     out, total = [], 0.0
     for reward in cols["reward"]:
@@ -171,46 +189,40 @@ def cumulative_net(cols: Columns) -> list[float]:
     return out
 
 
-# --- the panes under the price chart: one value per candle, None draws nothing ---
+# --- the panes under the price chart: one value per Bar, None draws nothing ----
 
 
-def spread_cost(cols: Columns) -> list[float | None]:
-    """Per candle, the Bar's Spread cost, at its own Bar.
+def bar_spread_cost(cols: Columns) -> list[float | None]:
+    """Per Bar, the Bar's Spread cost, at its own Bar.
 
     None on Warm-up and last Bars: no Action was decided there.
     """
-    return [
-        c if a is not None else None
-        for c, a in zip(cols["bar_spread_cost"], cols["action"], strict=True)
-    ]
+    return _where_decided(cols, cols["bar_spread_cost"])
 
 
 def spread_cost_paid(cols: Columns) -> list[float | None]:
-    """Per candle, the Spread cost paid: row ``k``'s ``cost_charged`` at candle ``k+1``.
+    """Per Bar, the Spread cost paid: row ``k``'s ``cost_charged`` at Bar ``k+1``.
 
     The earning-Bar anchor, like the bands. None where no Action row of the same
-    Segment precedes the candle. A Segment's last Bar carries its last Action row's
+    Segment precedes the Bar. A Segment's last Bar carries its last Action row's
     cost, which includes the final flatten.
     """
-    cost, action, seg = cols["cost_charged"], cols["action"], cols["segment"]
+    cost, action = cols["cost_charged"], cols["action"]
     return [
         cost[k - 1]
-        if k > 0 and seg[k - 1] == seg[k] and action[k - 1] is not None
+        if _follows_in_segment(cols, k) and action[k - 1] is not None
         else None
         for k in range(len(cost))
     ]
 
 
 def time_in_position(cols: Columns) -> list[int | None]:
-    """Per candle, Time in position as the Agent observed it when deciding there.
+    """Per Bar, Time in position as the Agent observed it when deciding there.
 
     At its own Bar; None on Warm-up and last Bars. The page colours it by
-    :func:`held` at the same candle.
+    :func:`held` at the same Bar.
     """
-    return [
-        t if a is not None else None
-        for t, a in zip(cols["time_in_position"], cols["action"], strict=True)
-    ]
+    return _where_decided(cols, cols["time_in_position"])
 
 
 def strip(cols: Columns) -> list[dict]:
@@ -240,16 +252,16 @@ def strip(cols: Columns) -> list[dict]:
 
 # derived structure name -> the function deriving it from the trace's columns
 DERIVED: dict[str, Callable[[Columns], object]] = {
-    "segments": segments,
+    "segment_extents": segment_extents,
     "warm_up": warm_up,
     "held": held,
     "bands": bands,
     "reversals": reversals,
-    "forced_flat": forced_flat,
+    "final_flatten": final_flatten,
     "changes": changes,
     "includes_final_flatten": includes_final_flatten,
     "cumulative_net": cumulative_net,
-    "spread_cost": spread_cost,
+    "bar_spread_cost": bar_spread_cost,
     "spread_cost_paid": spread_cost_paid,
     "time_in_position": time_in_position,
     "strip": strip,

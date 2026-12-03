@@ -33,14 +33,14 @@ def pane_trace():
         (0, "long", LONG, 1.0, 0.0, 0.9, 1),  # 3
         (0, "short", SHORT, -1.5, 1.5, 0.75, 2),  # 4 direct reversal
         (0, "flat", FLAT, -0.5, 0.5, 0.5, 1),  # 5 the Agent's own exit
-        (0, None, FLAT, None, 0.0, 0.4, 0),  # 6 last Bar
+        (0, None, FLAT, None, 0.0, 0.4, None),  # 6 last Bar
         # Segment 2: rows 7-11
         (2, None, FLAT, None, 0.0, 1.1, None),  # 7 Warm-up
         (2, None, FLAT, None, 0.0, 1.2, None),  # 8 Warm-up
         (2, "flat", FLAT, 0.0, 0.0, 1.3, 0),  # 9
         # 10 entry on the last Action row: its cost includes the final flatten
         (2, "short", SHORT, -2.8, 2.8, 1.4, 1),
-        (2, None, FLAT, None, 0.0, 1.5, 0),  # 11 last Bar, force-flattened
+        (2, None, FLAT, None, 0.0, 1.5, None),  # 11 last Bar, force-flattened
     ]
     return pa.Table.from_pylist(
         [
@@ -77,7 +77,7 @@ def derived(tmp_path):
 
 
 def test_the_bars_spread_cost_sits_at_its_own_bar_but_not_warm_up_or_last(tmp_path):
-    assert derived(tmp_path)["spread_cost"] == [
+    assert derived(tmp_path)["bar_spread_cost"] == [
         *(None, None, 0.8, 0.9, 0.75, 0.5, None),
         *(None, None, 1.3, 1.4, None),
     ]

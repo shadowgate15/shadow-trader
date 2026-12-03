@@ -54,7 +54,13 @@ import pyarrow.parquet as pq
 from stable_baselines3 import PPO
 
 from shadow_trader import config, training, viewer
-from shadow_trader.env import PIP, POSITIONS, TradingEnv
+from shadow_trader.env import (
+    PIP,
+    POSITION_NAMES,
+    POSITIONS,
+    TIME_IN_POSITION_SLOT,
+    TradingEnv,
+)
 
 Policy = Callable[[np.ndarray], int]
 
@@ -104,7 +110,7 @@ def compute_metrics(rewards: Sequence[np.ndarray], notional: float) -> Metrics:
     )
 
 
-ACTIONS = ("short", "flat", "long")  # Action index -> its text in the trace
+ACTIONS = tuple(POSITION_NAMES[p] for p in POSITIONS)  # Action -> its trace text
 
 TRACE_SCHEMA = pa.schema(
     [
@@ -129,7 +135,8 @@ class _Trace:
 
     Rows cover each scored Segment from its first Bar to its last: Warm-up rows
     (no Action, Reward or Time in position), one row per Action, then the last
-    Bar (no Action, flat, no Reward). ``position`` is the one held after the
+    Bar (no Action, flat, no Reward, and no Time in position: nothing is
+    decided there). ``position`` is the one held after the
     row's Action, so it earns that row's Reward. The final flatten is folded
     into the last Action row's ``reward`` and ``cost_charged``, as
     :func:`score` books it, so the columns reconcile with the :class:`Score`.
@@ -163,20 +170,42 @@ class _Trace:
             self._row(bar, None, None)
 
     def decide(self, obs: np.ndarray, action: int) -> None:
-        self._row(self._bar, action, int(obs[2]))
+        self._row(self._bar, action, int(obs[TIME_IN_POSITION_SLOT]))
         self._bar += 1
 
     def earn(self, reward: float, cost: float) -> None:
         self._rows["reward"][-1] = reward
         self._rows["cost_charged"][-1] = cost
 
-    def end(self, obs: np.ndarray, flatten: float) -> None:
+    def end(self, flatten: float) -> None:
         self._rows["reward"][-1] -= flatten
         self._rows["cost_charged"][-1] += flatten
-        self._row(self._bar, None, int(obs[2]))
+        self._row(self._bar, None, None)
 
-    def table(self) -> pa.Table:
+    def table(self) -> pa.Table | None:
         return pa.table(self._rows, schema=TRACE_SCHEMA)
+
+
+class _NoTrace(_Trace):
+    """A :class:`_Trace` that records nothing: :func:`score` without ``times``."""
+
+    def __init__(self) -> None:
+        pass
+
+    def warm_up(self, segment: int, first: int) -> None:
+        pass
+
+    def decide(self, obs: np.ndarray, action: int) -> None:
+        pass
+
+    def earn(self, reward: float, cost: float) -> None:
+        pass
+
+    def end(self, flatten: float) -> None:
+        pass
+
+    def table(self) -> None:
+        return None
 
 
 def score(
@@ -188,30 +217,26 @@ def score(
     :attr:`Score.trace` of the roll is recorded too; see :class:`_Trace`.
     """
     rewards, changes, notional, cost = [], [], None, 0.0
-    trace = None if times is None else _Trace(env, times)
+    trace = _NoTrace() if times is None else _Trace(env, times)
     for i, (first, stop) in enumerate(env.segments):
         if stop - first < env.window_size + 2:
             continue
         obs, _ = env.reset(options={"segment": i})
-        if trace is not None:
-            trace.warm_up(i, first)
+        trace.warm_up(i, first)
         rs, held, truncated = [], [0.0], False
         while not truncated:
             action = int(policy(obs))
-            if trace is not None:
-                trace.decide(obs, action)
+            trace.decide(obs, action)
             obs, reward, _, truncated, info = env.step(action)
             rs.append(reward)
             cost += info["cost"]
             held.append(POSITIONS[action])
-            if trace is not None:
-                trace.earn(reward, info["cost"])
+            trace.earn(reward, info["cost"])
         flatten = env.flatten_cost()
         rs[-1] -= flatten  # the final flatten, at the last Bar
         cost += flatten
         held.append(0.0)
-        if trace is not None:
-            trace.end(obs, flatten)
+        trace.end(flatten)
         rewards.append(np.array(rs))
         changes.append(int(np.count_nonzero(np.diff(held))))
         if notional is None:
@@ -220,7 +245,7 @@ def score(
         compute_metrics(rewards, notional or 1.0),
         tuple(changes),
         cost,
-        trace.table() if trace is not None else None,
+        trace.table(),
     )
 
 
