@@ -76,10 +76,112 @@ def warm_up(cols: Columns) -> list[bool]:
     return flags
 
 
+# --- Positions: the earning-Bar anchor puts row k's Position on candle k+1 ----
+
+SIDES = {1.0: "long", -1.0: "short"}  # a held Position -> its side's name
+
+
+def held(cols: Columns) -> list[float]:
+    """Per candle, the Position held over it: the previous row's, in its Segment.
+
+    A Segment's first candle is flat (nothing was chosen before it).
+    """
+    pos, seg = cols["position"], cols["segment"]
+    return [
+        pos[k - 1] if k > 0 and seg[k - 1] == seg[k] else 0.0 for k in range(len(pos))
+    ]
+
+
+def bands(cols: Columns) -> list[dict]:
+    """One band per run of candles held long or short, ``from``/``to`` inclusive.
+
+    A direct reversal ends one band and starts the next on the following candle.
+    No band while flat.
+    """
+    out: list[dict] = []
+    for k, p in enumerate(held(cols)):
+        if p == 0.0:
+            continue
+        side = SIDES[p]
+        if out and out[-1]["to"] == k - 1 and out[-1]["side"] == side:
+            out[-1]["to"] = k
+        else:
+            out.append({"from": k, "to": k, "side": side})
+    return out
+
+
+def reversals(cols: Columns) -> list[dict]:
+    """A divider where a band switches side with no flat candle between.
+
+    ``at`` is the first candle the new Position earned; ``side`` is its side.
+    """
+    h = held(cols)
+    return [
+        {"at": k, "side": SIDES[h[k]]} for k in range(1, len(h)) if h[k - 1] * h[k] < 0
+    ]
+
+
+def forced_flat(cols: Columns) -> list[int]:
+    """The last Bar of each Segment whose last Action row held a Position.
+
+    There the final flatten closed it, not the Agent.
+    """
+    return [last for _, last in _segment_rows(cols) if cols["position"][last - 1]]
+
+
+def changes(cols: Columns) -> list[dict]:
+    """Each Position change, at the row whose close made it, with its kind.
+
+    ``kind`` is ``entry``, ``exit``, ``reversal`` or ``forced final flatten``
+    (at a Segment's last Bar, where no Action closed the Position).
+    """
+    pos, action, h = cols["position"], cols["action"], held(cols)
+    out = []
+    for k, (before, after) in enumerate(zip(h, pos, strict=True)):
+        if before == after:
+            continue
+        if action[k] is None:
+            kind = "forced final flatten"
+        elif before * after < 0:
+            kind = "reversal"
+        else:
+            kind = "exit" if after == 0.0 else "entry"
+        out.append({"at": k, "kind": kind})
+    return out
+
+
+def includes_final_flatten(cols: Columns) -> list[int]:
+    """The last Action rows whose Reward and ``cost_charged`` include the final flatten.
+
+    That is, those that still held a Position: the row before a forced flat point.
+    """
+    return [last - 1 for last in forced_flat(cols)]
+
+
+def cumulative_net(cols: Columns) -> list[float]:
+    """Per candle, the net pips earned over the whole test period up to and with it.
+
+    Row ``k``'s Reward is earned over candle ``k+1``, so candle ``k`` sums the
+    Rewards of rows before it; the last candle's value is the period's net pips.
+    """
+    out, total = [], 0.0
+    for reward in cols["reward"]:
+        out.append(total)
+        total += reward or 0.0
+    return out
+
+
 # derived structure name -> the function deriving it from the trace's columns
 DERIVED: dict[str, Callable[[Columns], object]] = {
     "segments": segments,
     "warm_up": warm_up,
+    "held": held,
+    "bands": bands,
+    "reversals": reversals,
+    "forced_flat": forced_flat,
+    "changes": changes,
+    "includes_final_flatten": includes_final_flatten,
+    "cumulative_net": cumulative_net,
 }
 
 

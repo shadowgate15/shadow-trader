@@ -27,6 +27,10 @@
   #legend .row { display:flex; gap:14px; flex-wrap:wrap; }
   #legend .row:empty { display:none; }
   #legend b { font-weight:600; }
+  #legend .pill { display:inline-block; padding:0 6px; border-radius:8px; color:#fff; font-size:11px; font-weight:600; }
+  #legend .pill.long { background:var(--long); } #legend .pill.short { background:var(--short); }
+  #legend .pill.flat { background:var(--flat); }
+  #legend .muted { color:var(--muted); } #legend .warn { color:var(--forced); font-weight:600; }
 </style>
 </head>
 <body>
@@ -59,6 +63,7 @@ const COL = { long: '#1f9d55', short: '#d64545', flat: '#7a8594', forced: '#d98e
 const CANDLE = '#5b6470';
 const WARM_UP = { color: '#e4e7eb', borderColor: '#c3c9d0', wickColor: '#c3c9d0' };
 const DIVIDER = 'rgba(110,120,130,0.6)';
+const BAND = { long: 'rgba(31,157,85,0.16)', short: 'rgba(214,69,69,0.16)' };
 
 // ================================================================ formatting
 const fmtTime = t => new Date(t * 1000).toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
@@ -112,6 +117,43 @@ class SegmentDividers {
   }
 }
 
+// Series primitive: translucent full-height Position bands (D.bands, inclusive candle
+// ranges) under the candles, and a solid divider in the new direction's colour at the
+// left edge of each direct reversal's first candle (D.reversals). It paints the pane of
+// the series it is attached to, so attach one per pane to run through every pane.
+class Bands {
+  constructor(bands, reversals) { this.bands = bands; this.reversals = reversals; }
+  attached({ chart, requestUpdate }) { this.chart = chart; requestUpdate(); }
+  detached() { this.chart = null; }
+  updateAllViews() {}
+  paneViews() {
+    const self = this;
+    return [{ zOrder: () => 'bottom', renderer: () => ({ draw() {}, drawBackground: target => self.paint(target) }) }];
+  }
+  paint(target) {
+    if (!this.chart) return;
+    const ts = this.chart.timeScale(), vr = ts.getVisibleLogicalRange();
+    if (!vr) return;
+    // only what is in view: there are ~93k Bars
+    const lo = Math.floor(vr.from) - 2, hi = Math.ceil(vr.to) + 2, half = halfBar(ts);
+    target.useBitmapCoordinateSpace(({ context: ctx, horizontalPixelRatio: hr, bitmapSize }) => {
+      for (const b of this.bands) {
+        if (b.to < lo || b.from > hi) continue;
+        const x0 = ts.logicalToCoordinate(b.from) - half, x1 = ts.logicalToCoordinate(b.to) + half;
+        ctx.fillStyle = BAND[b.side];
+        ctx.fillRect(Math.round(x0 * hr), 0, Math.max(1, Math.round((x1 - x0) * hr)), bitmapSize.height);
+      }
+      ctx.lineWidth = 2 * hr;
+      for (const r of this.reversals) {
+        if (r.at < lo || r.at > hi) continue;
+        const x = Math.round((ts.logicalToCoordinate(r.at) - half) * hr);
+        ctx.strokeStyle = COL[r.side];
+        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, bitmapSize.height); ctx.stroke();
+      }
+    });
+  }
+}
+
 // ==================================================================== chart
 const host = document.getElementById('chart');
 const chart = LWC.createChart(host, {
@@ -138,6 +180,14 @@ price.setData(Array.from({ length: N }, (_, k) => {
   return D.warm_up[k] ? Object.assign(c, WARM_UP) : c;
 }));
 
+// ================================================================ Positions
+// Bands and reversal dividers under the candles; an amber `forced flat` square above
+// the last Bar of a Segment the final flatten closed. The Agent's own exit just ends
+// its band: no arrows.
+price.attachPrimitive(new Bands(D.bands, D.reversals));
+LWC.createSeriesMarkers(price, D.forced_flat.map(k =>
+  ({ time: T(k), position: 'aboveBar', shape: 'square', color: COL.forced, text: 'forced flat', size: 0.6 })));
+
 // ========================================================= Segment dividers
 chart.panes()[0].attachPrimitive(new SegmentDividers(D.segments, { labels: true }));
 
@@ -149,13 +199,31 @@ function legendLine1(k) {
   return `<b>${fmtTime(T(k))}</b><span>${segmentAt(k).label}</span>` +
     `<span>O ${d.open[k].toFixed(5)} H ${d.high[k].toFixed(5)} L ${d.low[k].toFixed(5)} C ${d.close[k].toFixed(5)}</span>`;
 }
+// Line 2: the Agent's state at the Bar, from the trace row and D's Position structures.
+const changeAt = new Map(D.changes.map(c => [c.at, c.kind]));
+const flattenIncluded = new Set(D.includes_final_flatten);
+const SIDE = { 1: 'long', [-1]: 'short', 0: 'flat' };
+const pill = p => `<span class="pill ${SIDE[p]}">${SIDE[p]}</span>`;
+function legendLine2(k) {
+  if (D.warm_up[k]) return '<span class="muted">Warm-up · no Action</span>';
+  const action = d.action[k] === null ? '<span>no Action (last Bar)</span>'
+    : `<span>Action ${pill(d.position[k])} R ${sg(d.reward[k])}</span>`;
+  const kind = changeAt.get(k);
+  return `<span>held ${pill(D.held[k])}</span>${action}` +
+    `<span>Spread cost paid ${d.cost_charged[k].toFixed(2)}</span>` +
+    `<span>Time in position ${d.time_in_position[k]}</span>` +
+    `<span>cum net ${sg(D.cumulative_net[k])} pips</span>` +
+    (kind ? `<span class="${kind === 'forced final flatten' ? 'warn' : ''}"><b>${kind}</b></span>` : '') +
+    (flattenIncluded.has(k) ? '<span class="warn">R and cost include the final flatten</span>' : '');
+}
 function legendIdle() {
   return `<b>EUR/USD Mid, test period</b><span>${fmtTime(T(0)).slice(0, 10)} → ${fmtTime(T(N - 1)).slice(0, 10)}</span>` +
-    `<span>${D.segments.length} Segments</span>`;
+    `<span>${D.changes.length} Position changes</span>`;
 }
 function onHover(p) {
   const k = p.time !== undefined && p.point ? idxOfTime.get(p.time) : undefined;
   legend1.innerHTML = k === undefined ? legendIdle() : legendLine1(k);
+  legend2.innerHTML = k === undefined ? '' : legendLine2(k);
 }
 chart.subscribeCrosshairMove(onHover);
 legend1.innerHTML = legendIdle();
