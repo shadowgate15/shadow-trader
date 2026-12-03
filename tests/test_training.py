@@ -58,6 +58,18 @@ def test_load_market_gives_mid_prices_and_structure(stored_bars):
     np.testing.assert_allclose(market.mid[:, 3], stored_bars)
 
 
+def test_load_market_keeps_every_bars_open_time_in_utc_aligned_with_mid(stored_bars):
+    market = training.load_market()
+    stored = pq.read_table(bars.bars_path())["time"].to_pylist()
+    assert list(market.times) == stored
+    assert len(market.times) == len(market.mid) == len(market.close_spread_pips)
+    assert all(t.utcoffset() == timedelta(0) for t in market.times)
+    assert market.times[0] == T0
+    assert market.times[LEAD - 1] == T0 + (LEAD - 1) * M5
+    assert market.times[LEAD] == T0 + LEAD * M5 + timedelta(hours=6)
+    np.testing.assert_allclose(market.mid[LEAD, 3], stored_bars[LEAD])
+
+
 def test_market_carries_the_stored_close_spread_in_pips_to_the_env(stored_bars):
     table = pq.read_table(bars.bars_path())
     ask = table["ask_close"].to_pylist()
