@@ -478,3 +478,42 @@ def test_cli_evaluate_writes_the_trace_and_leaves_the_report_unchanged(
         trace.column("reward").drop_null().to_numpy().sum(), abs=1e-4
     )
     assert "test_trace" not in out
+
+
+def run_evaluate(capsys):
+    market = training.load_market()
+    model = training.fit(market, total_timesteps=64, ppo=TINY_PPO).model
+    training.model_path().parent.mkdir(parents=True)
+    model.save(training.model_path())
+    capsys.readouterr()
+    cli.main(["evaluate"])
+    return capsys.readouterr().out
+
+
+def test_cli_evaluate_writes_the_viewer_and_prints_its_path(
+    stored_bars,  # noqa: F811
+    capsys,
+):
+    out = run_evaluate(capsys)
+    path = training.test_viewer_path()
+    assert path == config.DATA_DIR / "model" / "test_viewer.html"
+    assert path.exists() and path.stat().st_size > 0
+    assert str(path) in out
+
+
+def test_a_viewer_failure_warns_and_evaluate_still_writes_the_trace_and_report(
+    stored_bars,  # noqa: F811
+    monkeypatch,
+    capsys,
+):
+    from shadow_trader import viewer
+
+    def boom(*a, **k):
+        raise RuntimeError("no template")
+
+    monkeypatch.setattr(viewer, "write_viewer", boom)
+    out = run_evaluate(capsys)  # cli.main must not raise
+    assert "warning" in out.lower() and "no template" in out
+    assert training.test_trace_path().exists()
+    assert not training.test_viewer_path().exists()
+    assert "VERDICT" in out

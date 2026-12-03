@@ -74,6 +74,11 @@ def test_trace_path() -> Path:
     return config.DATA_DIR / "model" / "test_trace.parquet"
 
 
+def test_viewer_path() -> Path:
+    """The candlestick viewer of the test Period, written by evaluate."""
+    return config.DATA_DIR / "model" / "test_viewer.html"
+
+
 @dataclass(frozen=True)
 class Checkpoint:
     """The deterministic Agent scored on the validation Period mid-training."""
