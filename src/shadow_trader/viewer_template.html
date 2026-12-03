@@ -1,0 +1,172 @@
+<!doctype html>
+<!--
+  The candlestick viewer of the test period, written by `evaluate` (shadow_trader.viewer).
+  Python embeds the trace (#trace, one array per column) and every structure the page
+  draws (#derived, one key per structure). This page only lays out, hovers and navigates:
+  no domain arithmetic here. Row k of the trace is logical Bar k on the time scale.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EUR/USD test period viewer</title>
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.3.0/dist/lightweight-charts.standalone.production.js"
+        integrity="sha384-qGyrXqhWsMe1Lr86L5fJi0yolgjPNWh66KdDZpqJs28GQzwhNfqrIi26VP6NJ0EP"
+        crossorigin="anonymous"></script>
+<style>
+  :root { --long:#1f9d55; --short:#d64545; --flat:#7a8594; --forced:#d98e04; --line:#e3e6ea; --muted:#6b7480; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; font:13px/1.35 system-ui,-apple-system,sans-serif; color:#1b1f24; background:#fff; }
+  #app { display:flex; flex-direction:column; height:100%; }
+  header { display:flex; align-items:center; gap:8px; padding:6px 12px 4px; }
+  header h1 { font-size:13px; margin:0 8px 0 0; font-weight:600; }
+  header button { font:inherit; border:1px solid var(--line); background:#f7f8fa; border-radius:6px; padding:2px 9px; cursor:pointer; }
+  #chart { flex:1; position:relative; min-height:0; }
+  #legend { position:absolute; z-index:5; left:10px; top:6px; pointer-events:none; font-size:12px;
+            background:rgba(255,255,255,.85); padding:3px 8px; border-radius:4px; }
+  #legend .row { display:flex; gap:14px; flex-wrap:wrap; }
+  #legend .row:empty { display:none; }
+  #legend b { font-weight:600; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header id="header">
+    <h1>EUR/USD Mid · test period</h1>
+    <!-- navigation buttons go here -->
+  </header>
+  <!-- the Segment strip goes here, between the header and the chart -->
+  <div id="chart">
+    <div id="legend"><div class="row" id="legend1"></div><div class="row" id="legend2"></div></div>
+  </div>
+</div>
+<script id="trace" type="application/json">/*TRACE*/</script>
+<script id="derived" type="application/json">/*DERIVED*/</script>
+<script>
+'use strict';
+const LWC = LightweightCharts;
+
+// ===================================================================== data
+// d: the trace, one array per column (time in UTC seconds). D: the derived structures.
+const d = JSON.parse(document.getElementById('trace').textContent);
+const D = JSON.parse(document.getElementById('derived').textContent);
+const N = d.time.length;
+const T = k => d.time[k];
+const idxOfTime = new Map(d.time.map((t, k) => [t, k]));
+
+// ================================================================== palette
+const COL = { long: '#1f9d55', short: '#d64545', flat: '#7a8594', forced: '#d98e04' };
+const CANDLE = '#5b6470';
+const WARM_UP = { color: '#e4e7eb', borderColor: '#c3c9d0', wickColor: '#c3c9d0' };
+const DIVIDER = 'rgba(110,120,130,0.6)';
+
+// ================================================================ formatting
+const fmtTime = t => new Date(t * 1000).toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+const sg = x => (x > 0 ? '+' : '') + x.toFixed(2);
+
+// =============================================================== primitives
+// Bar edges: logicalToCoordinate returns 0 for a fractional index, so an edge is a
+// Bar's centre ± half the Bar spacing.
+function halfBar(ts) {
+  const a = ts.logicalToCoordinate(0), b = ts.logicalToCoordinate(1);
+  return a !== null && b !== null ? (b - a) / 2 : 0;
+}
+
+// Pane primitive: a dashed divider at each Segment's first Bar (its first Warm-up Bar),
+// and, with labels on, the Segment's label only where it fits inside the Segment and
+// does not overlap the previous label. Attach one per pane so dividers run through
+// every pane; only the price pane's has labels.
+class SegmentDividers {
+  constructor(segments, { labels }) { this.segments = segments; this.labels = labels; }
+  attached({ chart, requestUpdate }) { this.chart = chart; requestUpdate(); }
+  detached() { this.chart = null; }
+  updateAllViews() {}
+  paneViews() {
+    const self = this;
+    return [{ zOrder: () => 'top', renderer: () => ({ draw: target => self.paint(target) }) }];
+  }
+  paint(target) {
+    if (!this.chart) return;
+    const ts = this.chart.timeScale(), half = halfBar(ts);
+    target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
+      ctx.font = '11px system-ui,-apple-system,sans-serif';
+      let lastLabelRight = -Infinity;
+      for (const s of this.segments) {
+        const x0 = ts.logicalToCoordinate(s.from) - half, x1 = ts.logicalToCoordinate(s.to) + half;
+        if (x1 < 0 || x0 > mediaSize.width) continue;
+        if (s.from > 0) {
+          const x = Math.round(x0) + 0.5;
+          ctx.strokeStyle = DIVIDER; ctx.lineWidth = 1; ctx.setLineDash([4, 3]);
+          ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, mediaSize.height); ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        if (!this.labels) continue;
+        const x = Math.max(x0, 0) + 4, w = ctx.measureText(s.label).width;
+        if (x > lastLabelRight + 6 && x + w < x1 - 2) {
+          ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.fillRect(x - 2, mediaSize.height - 19, w + 4, 15);
+          ctx.fillStyle = '#374151'; ctx.fillText(s.label, x, mediaSize.height - 8);
+          lastLabelRight = x + w;
+        }
+      }
+    });
+  }
+}
+
+// ==================================================================== chart
+const host = document.getElementById('chart');
+const chart = LWC.createChart(host, {
+  autoSize: true,
+  // attributionLogo stays at its default (on): the package NOTICE requires it
+  layout: { background: { color: '#fff' }, textColor: '#333', panes: { separatorColor: '#cfd5db', enableResize: true } },
+  grid: { vertLines: { visible: false }, horzLines: { color: '#f0f2f4' } },
+  crosshair: { mode: LWC.CrosshairMode.Normal },
+  // Bars sit by index, so Gaps take no space; conflation and a tiny minBarSpacing let
+  // the whole test period fit the viewport
+  timeScale: { timeVisible: true, secondsVisible: false, enableConflation: true, minBarSpacing: 0.001, rightOffset: 4 },
+  rightPriceScale: { borderVisible: false },
+});
+
+// ================================================================== candles
+// Neutral grey: green and red only ever mean Position. Warm-up Bars are muted per point.
+const price = chart.addSeries(LWC.CandlestickSeries, {
+  upColor: '#ffffff', downColor: CANDLE, borderUpColor: CANDLE, borderDownColor: CANDLE,
+  wickUpColor: CANDLE, wickDownColor: CANDLE, priceLineVisible: false, lastValueVisible: false,
+  priceFormat: { type: 'price', precision: 5, minMove: 0.00001 },
+});
+price.setData(Array.from({ length: N }, (_, k) => {
+  const c = { time: T(k), open: d.open[k], high: d.high[k], low: d.low[k], close: d.close[k] };
+  return D.warm_up[k] ? Object.assign(c, WARM_UP) : c;
+}));
+
+// ========================================================= Segment dividers
+chart.panes()[0].attachPrimitive(new SegmentDividers(D.segments, { labels: true }));
+
+// =================================================================== legend
+// Fixed at the top left, so it never covers the candles. Line 1: the Bar under the cursor.
+const legend1 = document.getElementById('legend1'), legend2 = document.getElementById('legend2');
+function segmentAt(k) { let lo = 0, hi = D.segments.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (D.segments[m].from <= k) lo = m; else hi = m - 1; } return D.segments[lo]; }
+function legendLine1(k) {
+  return `<b>${fmtTime(T(k))}</b><span>${segmentAt(k).label}</span>` +
+    `<span>O ${d.open[k].toFixed(5)} H ${d.high[k].toFixed(5)} L ${d.low[k].toFixed(5)} C ${d.close[k].toFixed(5)}</span>`;
+}
+function legendIdle() {
+  return `<b>EUR/USD Mid, test period</b><span>${fmtTime(T(0)).slice(0, 10)} → ${fmtTime(T(N - 1)).slice(0, 10)}</span>` +
+    `<span>${D.segments.length} Segments</span>`;
+}
+function onHover(p) {
+  const k = p.time !== undefined && p.point ? idxOfTime.get(p.time) : undefined;
+  legend1.innerHTML = k === undefined ? legendIdle() : legendLine1(k);
+}
+chart.subscribeCrosshairMove(onHover);
+legend1.innerHTML = legendIdle();
+
+// =============================================================== navigation
+function showSegment(j) {
+  const s = D.segments[Math.max(0, Math.min(D.segments.length - 1, j))];
+  chart.timeScale().setVisibleLogicalRange({ from: s.from - 2, to: s.to + 2 });
+}
+// open zoomed to the first Segment
+showSegment(0);
+</script>
+</body>
+</html>

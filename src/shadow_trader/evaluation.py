@@ -53,7 +53,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from stable_baselines3 import PPO
 
-from shadow_trader import config, training
+from shadow_trader import config, training, viewer
 from shadow_trader.env import PIP, POSITIONS, TradingEnv
 
 Policy = Callable[[np.ndarray], int]
@@ -382,6 +382,12 @@ def run() -> None:
     agent = score(env, policy, times=market.times)
     if agent.trace is not None:
         write_trace(agent.trace, training.test_trace_path())
+        html = training.test_viewer_path()
+        try:
+            viewer.write_viewer(agent.trace, html)
+            _say(f"saved the test-period viewer to {html} (open it in a browser)")
+        except Exception as e:  # cosmetic: never lose the run over the viewer
+            _say(f"warning: viewer render failed: {type(e).__name__}: {e}")
     _say("scoring buy-and-hold")
     hold = buy_and_hold(env)
 
