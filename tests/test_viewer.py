@@ -119,3 +119,19 @@ def test_a_trace_value_containing_a_closing_tag_cannot_end_the_script(tmp_path):
     html = path.read_text()
     assert "alert(1)</script>" not in html
     assert embedded(path, "trace")["action"][2] == hostile
+
+
+def test_strip_cells_count_each_segments_bars_and_sum_its_net_pips(tmp_path):
+    trace = hand_trace()
+    path = tmp_path / "viewer.html"
+    viewer.write_viewer(trace, path)
+    cells = embedded(path, "derived")["strip"]
+    # Warm-up included in the Bar count; net pips skip the null Warm-up Rewards.
+    # Intensity is |net| relative to the largest |net| over the test period.
+    assert cells == [
+        {"segment": 1, "bars": 6, "net_pips": 0.75, "intensity": 0.75 / 1.75},
+        {"segment": 3, "bars": 5, "net_pips": -1.75, "intensity": 1.0},
+    ]
+    assert sum(c["bars"] for c in cells) == trace.num_rows
+    rewards = [r for r in trace.column("reward").to_pylist() if r is not None]
+    assert sum(c["net_pips"] for c in cells) == sum(rewards)

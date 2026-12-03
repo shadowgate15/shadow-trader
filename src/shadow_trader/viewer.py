@@ -76,10 +76,36 @@ def warm_up(cols: Columns) -> list[bool]:
     return flags
 
 
+def strip(cols: Columns) -> list[dict]:
+    """One Segment strip cell per Segment: its Bars and its net pips.
+
+    ``bars`` counts Warm-up too, so cells size exactly like the chart.
+    ``net_pips`` sums the Segment's Rewards (null on Warm-up, so skipped).
+    ``intensity`` is ``|net_pips|`` over the largest ``|net_pips|`` of the
+    test period, in ``[0, 1]`` (0 everywhere when every Segment nets 0).
+    """
+    cells = []
+    for first, last in _segment_rows(cols):
+        rewards = cols["reward"][first : last + 1]
+        net = sum(r for r in rewards if r is not None)
+        cells.append(
+            {
+                "segment": cols["segment"][first],
+                "bars": last - first + 1,
+                "net_pips": net,
+            }
+        )
+    largest = max((abs(c["net_pips"]) for c in cells), default=0.0)
+    for c in cells:
+        c["intensity"] = abs(c["net_pips"]) / largest if largest else 0.0
+    return cells
+
+
 # derived structure name -> the function deriving it from the trace's columns
 DERIVED: dict[str, Callable[[Columns], object]] = {
     "segments": segments,
     "warm_up": warm_up,
+    "strip": strip,
 }
 
 
