@@ -44,9 +44,13 @@ both Baselines, plus at least one Position change.
 """
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
 
 import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
 from stable_baselines3 import PPO
 
 from shadow_trader import config, training
@@ -71,6 +75,8 @@ class Score:
     metrics: Metrics
     position_changes: tuple[int, ...]  # per scored Segment, final flatten included
     cost_pips: float = 0.0  # total Spread cost paid, final flatten included
+    # the per-Bar trace, when :func:`score` was given the Bars' times
+    trace: pa.Table | None = field(default=None, compare=False, repr=False)
 
     @property
     def gross_pips(self) -> float:
@@ -98,29 +104,130 @@ def compute_metrics(rewards: Sequence[np.ndarray], notional: float) -> Metrics:
     )
 
 
-def score(env: TradingEnv, policy: Policy) -> Score:
-    """Roll ``policy`` through each scoreable Segment of ``env`` and measure it."""
+ACTIONS = ("short", "flat", "long")  # Action index -> its text in the trace
+
+TRACE_SCHEMA = pa.schema(
+    [
+        ("time", pa.timestamp("us", tz="UTC")),
+        ("segment", pa.int64()),
+        ("open", pa.float64()),
+        ("high", pa.float64()),
+        ("low", pa.float64()),
+        ("close", pa.float64()),
+        ("action", pa.string()),
+        ("position", pa.float64()),
+        ("reward", pa.float64()),
+        ("cost_charged", pa.float64()),
+        ("bar_spread_cost", pa.float64()),
+        ("time_in_position", pa.int64()),
+    ]
+)
+
+
+class _Trace:
+    """The per-Bar trace of one :func:`score` roll, one row per Bar.
+
+    Rows cover each scored Segment from its first Bar to its last: Warm-up rows
+    (no Action, Reward or Time in position), one row per Action, then the last
+    Bar (no Action, flat, no Reward). ``position`` is the one held after the
+    row's Action, so it earns that row's Reward. The final flatten is folded
+    into the last Action row's ``reward`` and ``cost_charged``, as
+    :func:`score` books it, so the columns reconcile with the :class:`Score`.
+    ``bar_spread_cost`` is the Bar's Spread cost (``env.cost_pips``) and
+    ``time_in_position`` the Observation's, both as seen at the decision.
+    """
+
+    def __init__(self, env: TradingEnv, times: Sequence[datetime]) -> None:
+        if len(times) != len(env.mid):
+            raise ValueError("times needs one value per Bar")
+        self._env, self._times = env, times
+        self._rows: dict[str, list] = {name: [] for name in TRACE_SCHEMA.names}
+        self._segment, self._bar = 0, 0
+
+    def _row(self, bar: int, action: int | None, time_in_position: int | None) -> None:
+        r, env = self._rows, self._env
+        r["time"].append(self._times[bar])
+        r["segment"].append(self._segment)
+        for k, name in enumerate(("open", "high", "low", "close")):
+            r[name].append(float(env.mid[bar, k]))
+        r["action"].append(None if action is None else ACTIONS[action])
+        r["position"].append(0.0 if action is None else POSITIONS[action])
+        r["reward"].append(None)
+        r["cost_charged"].append(0.0)
+        r["bar_spread_cost"].append(float(env.cost_pips[bar]))
+        r["time_in_position"].append(time_in_position)
+
+    def warm_up(self, segment: int, first: int) -> None:
+        self._segment, self._bar = segment, first + self._env.window_size
+        for bar in range(first, self._bar):
+            self._row(bar, None, None)
+
+    def decide(self, obs: np.ndarray, action: int) -> None:
+        self._row(self._bar, action, int(obs[2]))
+        self._bar += 1
+
+    def earn(self, reward: float, cost: float) -> None:
+        self._rows["reward"][-1] = reward
+        self._rows["cost_charged"][-1] = cost
+
+    def end(self, obs: np.ndarray, flatten: float) -> None:
+        self._rows["reward"][-1] -= flatten
+        self._rows["cost_charged"][-1] += flatten
+        self._row(self._bar, None, int(obs[2]))
+
+    def table(self) -> pa.Table:
+        return pa.table(self._rows, schema=TRACE_SCHEMA)
+
+
+def score(
+    env: TradingEnv, policy: Policy, *, times: Sequence[datetime] | None = None
+) -> Score:
+    """Roll ``policy`` through each scoreable Segment of ``env`` and measure it.
+
+    With ``times`` (every Bar's open time, indexed like ``env.mid``) the
+    :attr:`Score.trace` of the roll is recorded too; see :class:`_Trace`.
+    """
     rewards, changes, notional, cost = [], [], None, 0.0
+    trace = None if times is None else _Trace(env, times)
     for i, (first, stop) in enumerate(env.segments):
         if stop - first < env.window_size + 2:
             continue
         obs, _ = env.reset(options={"segment": i})
+        if trace is not None:
+            trace.warm_up(i, first)
         rs, held, truncated = [], [0.0], False
         while not truncated:
             action = int(policy(obs))
+            if trace is not None:
+                trace.decide(obs, action)
             obs, reward, _, truncated, info = env.step(action)
             rs.append(reward)
             cost += info["cost"]
             held.append(POSITIONS[action])
+            if trace is not None:
+                trace.earn(reward, info["cost"])
         flatten = env.flatten_cost()
         rs[-1] -= flatten  # the final flatten, at the last Bar
         cost += flatten
         held.append(0.0)
+        if trace is not None:
+            trace.end(obs, flatten)
         rewards.append(np.array(rs))
         changes.append(int(np.count_nonzero(np.diff(held))))
         if notional is None:
             notional = float(env.mid[first + env.window_size, 3])
-    return Score(compute_metrics(rewards, notional or 1.0), tuple(changes), cost)
+    return Score(
+        compute_metrics(rewards, notional or 1.0),
+        tuple(changes),
+        cost,
+        trace.table() if trace is not None else None,
+    )
+
+
+def write_trace(trace: pa.Table, path: Path) -> None:
+    """Write a per-Bar trace (:attr:`Score.trace`) to ``path`` as Parquet."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(trace, path)
 
 
 def _scored_lengths(env: TradingEnv) -> list[int]:
@@ -272,7 +379,9 @@ def run() -> None:
 
     env = market.make_env(market.structure.split.test)
     _say("scoring the Agent on the test Period")
-    agent = score(env, policy)
+    agent = score(env, policy, times=market.times)
+    if agent.trace is not None:
+        write_trace(agent.trace, training.test_trace_path())
     _say("scoring buy-and-hold")
     hold = buy_and_hold(env)
 

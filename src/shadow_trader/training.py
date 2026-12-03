@@ -69,6 +69,11 @@ def learning_curve_plot_path() -> Path:
     return learning_curve_path().with_suffix(".png")
 
 
+def test_trace_path() -> Path:
+    """The per-Bar trace of the Agent over the test Period, written by evaluate."""
+    return config.DATA_DIR / "model" / "test_trace.parquet"
+
+
 @dataclass(frozen=True)
 class Checkpoint:
     """The deterministic Agent scored on the validation Period mid-training."""
