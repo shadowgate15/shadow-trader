@@ -9,6 +9,7 @@ import csv
 import math
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, fields, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,7 @@ class Market:
     mid: np.ndarray  # (n, 4) Mid open/high/low/close, indexed by global Bar
     structure: segments.Structure
     close_spread_pips: np.ndarray  # (n,) ask close minus bid close, in pips
+    times: tuple[datetime, ...]  # (n,) Bar open times, tz-aware UTC
 
     def make_env(self, period: segments.Period) -> TradingEnv:
         """The environment for one Period, with the configured settings."""
@@ -43,7 +45,12 @@ def load_market() -> Market:
     table = pq.read_table(bars.bars_path())
     mid = bars.mid(table)
     mid_ohlc = np.column_stack([mid[f"mid_{f}"] for f in bars.FIELDS])
-    return Market(mid_ohlc, segments.load(), bars.close_spread_pips(table))
+    return Market(
+        mid_ohlc,
+        segments.load(),
+        bars.close_spread_pips(table),
+        tuple(table["time"].to_pylist()),
+    )
 
 
 def model_path() -> Path:
@@ -60,6 +67,16 @@ def learning_curve_path() -> Path:
 
 def learning_curve_plot_path() -> Path:
     return learning_curve_path().with_suffix(".png")
+
+
+def test_trace_path() -> Path:
+    """The per-Bar trace of the Agent over the test Period, written by evaluate."""
+    return config.DATA_DIR / "model" / "test_trace.parquet"
+
+
+def test_viewer_path() -> Path:
+    """The candlestick viewer of the test Period, written by evaluate."""
+    return config.DATA_DIR / "model" / "test_viewer.html"
 
 
 @dataclass(frozen=True)

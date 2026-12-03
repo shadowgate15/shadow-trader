@@ -48,6 +48,8 @@ from shadow_trader import config
 RETURN_SCALE = 1e4  # brings log returns onto a network-friendly scale; no clipping
 PIP = 1e-4
 POSITIONS = (-1.0, 0.0, 1.0)  # Action 0 = short, 1 = flat, 2 = long
+POSITION_NAMES = {-1.0: "short", 0.0: "flat", 1.0: "long"}  # a Position -> its name
+TIME_IN_POSITION_SLOT = 2  # the Observation's Time in position, see _observation
 
 # Multi-horizon return Features: RETURN_SCALE / sqrt(h) lands every horizon at
 # comparable variance. Fixed constants, no clipping, no running statistics.
@@ -251,8 +253,9 @@ class TradingEnv(gym.Env):
         #   quantity in the vector is the decision Bar's floored Spread cost
         #   (slot 1), so indicative-quote zeros and crossings never reach the
         #   Agent.
-        # - Time in position (slot 2) is the one Position-history quantity: raw
-        #   Bar count, deliberately uncapped and unscaled.
+        # - Time in position (slot 2, TIME_IN_POSITION_SLOT) is the one
+        #   Position-history quantity: raw Bar count, deliberately uncapped
+        #   and unscaled.
         # Layout: Position, Spread cost, Time in position, the high, low, close blocks
         # (channel-major), then the Feature blocks in FAMILIES order.
         t, n = self._bar, self.window_size
