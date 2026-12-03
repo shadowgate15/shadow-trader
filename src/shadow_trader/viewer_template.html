@@ -27,15 +27,23 @@
   #legend .row { display:flex; gap:14px; flex-wrap:wrap; }
   #legend .row:empty { display:none; }
   #legend b { font-weight:600; }
+  /* Segment strip: one cell per Segment, sized by its Bars; the box is the chart's viewport */
+  #strip { position:relative; height:28px; margin:2px 12px 4px; display:flex; border:1px solid var(--line); border-radius:4px; overflow:hidden; cursor:pointer; }
+  #strip .cell { height:100%; min-width:0; border-right:1px solid rgba(255,255,255,.7); position:relative; }
+  #strip .cell:last-child { border-right:0; }
+  #strip .cell span { position:absolute; left:2px; bottom:1px; font-size:9px; color:rgba(0,0,0,.55); pointer-events:none; white-space:nowrap; }
+  #strip .viewport { position:absolute; top:0; bottom:0; border:2px solid #2563eb; background:rgba(37,99,235,.12); pointer-events:none; border-radius:3px; }
 </style>
 </head>
 <body>
 <div id="app">
   <header id="header">
     <h1>EUR/USD Mid · test period</h1>
-    <!-- navigation buttons go here -->
+    <button id="prev" title="Previous Segment ( [ )">‹ Prev Segment</button>
+    <button id="next" title="Next Segment ( ] )">Next Segment ›</button>
+    <button id="fit">Fit whole period</button>
   </header>
-  <!-- the Segment strip goes here, between the header and the chart -->
+  <div id="strip"></div>
   <div id="chart">
     <div id="legend"><div class="row" id="legend1"></div><div class="row" id="legend2"></div></div>
   </div>
@@ -165,6 +173,48 @@ function showSegment(j) {
   const s = D.segments[Math.max(0, Math.min(D.segments.length - 1, j))];
   chart.timeScale().setVisibleLogicalRange({ from: s.from - 2, to: s.to + 2 });
 }
+// the index (into D.segments) of the Segment under the viewport centre
+function currentSegment() {
+  const r = chart.timeScale().getVisibleLogicalRange();
+  if (!r) return 0;
+  const k = Math.max(0, Math.min(N - 1, Math.round((r.from + r.to) / 2)));
+  return D.segments.indexOf(segmentAt(k));
+}
+const step = by => showSegment(currentSegment() + by);
+document.getElementById('prev').onclick = () => step(-1);
+document.getElementById('next').onclick = () => step(1);
+document.getElementById('fit').onclick = () => chart.timeScale().fitContent();
+document.addEventListener('keydown', e => {
+  if (e.target.closest && e.target.closest('input, textarea, select, [contenteditable]')) return;
+  if (e.key === '[') step(-1);
+  else if (e.key === ']') step(1);
+});
+
+// ============================================================ Segment strip
+// D.strip[j] is D.segments[j]'s cell: width by its Bars (Warm-up included, as on the
+// chart), green for positive net pips and red for negative, opacity by intensity.
+const strip = document.getElementById('strip');
+D.strip.forEach((c, j) => {
+  const cell = document.createElement('div');
+  cell.className = 'cell';
+  cell.style.flex = `${c.bars} 0 0`;
+  const a = (0.12 + 0.78 * c.intensity).toFixed(3);
+  cell.style.background = c.net_pips > 0 ? `rgba(31,157,85,${a})` : c.net_pips < 0 ? `rgba(214,69,69,${a})` : '#eef0f2';
+  cell.title = `${D.segments[j].label} · ${c.bars} Bars · net ${sg(c.net_pips)} pips`;
+  if (j % 4 === 0) { const sp = document.createElement('span'); sp.textContent = D.segments[j].label.split(' ')[0]; cell.append(sp); }
+  cell.onclick = () => showSegment(j);
+  strip.append(cell);
+});
+const viewport = document.createElement('div');
+viewport.className = 'viewport';
+strip.append(viewport);
+chart.timeScale().subscribeVisibleLogicalRangeChange(r => {
+  if (!r) return;
+  const a = Math.max(0, r.from + 0.5) / N, b = Math.min(N, r.to + 0.5) / N;
+  viewport.style.left = `${a * 100}%`;
+  viewport.style.width = `${Math.max(0.4, (b - a) * 100)}%`;
+});
+
 // open zoomed to the first Segment
 showSegment(0);
 </script>
