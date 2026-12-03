@@ -1,0 +1,7 @@
+{"variant": "lwc", "blocked": [], "errors": [], "canvas": 11, "svgPaths": 3}
+{"variant": "echarts", "blocked": [], "errors": [], "canvas": 4, "svgPaths": 0}
+{"variant": "bokeh_webgl", "blocked": [], "errors": [], "canvas": 0, "svgPaths": 0}
+{"variant": "bokeh_canvas", "blocked": [], "errors": [], "canvas": 0, "svgPaths": 0}
+{"variant": "plotly_dates", "blocked": [], "errors": [], "canvas": 0, "svgPaths": 99198}
+{"variant": "plotly_index", "blocked": [], "errors": [], "canvas": 3, "svgPaths": 95532}
+{"variant": "plotly_dates_bare", "blocked": [], "errors": [], "canvas": 0, "svgPaths": 93113}
