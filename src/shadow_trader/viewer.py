@@ -171,6 +171,48 @@ def cumulative_net(cols: Columns) -> list[float]:
     return out
 
 
+# --- the panes under the price chart: one value per candle, None draws nothing ---
+
+
+def spread_cost(cols: Columns) -> list[float | None]:
+    """Per candle, the Bar's Spread cost, at its own Bar.
+
+    None on Warm-up and last Bars: no Action was decided there.
+    """
+    return [
+        c if a is not None else None
+        for c, a in zip(cols["bar_spread_cost"], cols["action"], strict=True)
+    ]
+
+
+def spread_cost_paid(cols: Columns) -> list[float | None]:
+    """Per candle, the Spread cost paid: row ``k``'s ``cost_charged`` at candle ``k+1``.
+
+    The earning-Bar anchor, like the bands. None where no Action row of the same
+    Segment precedes the candle. A Segment's last Bar carries its last Action row's
+    cost, which includes the final flatten.
+    """
+    cost, action, seg = cols["cost_charged"], cols["action"], cols["segment"]
+    return [
+        cost[k - 1]
+        if k > 0 and seg[k - 1] == seg[k] and action[k - 1] is not None
+        else None
+        for k in range(len(cost))
+    ]
+
+
+def time_in_position(cols: Columns) -> list[int | None]:
+    """Per candle, Time in position as the Agent observed it when deciding there.
+
+    At its own Bar; None on Warm-up and last Bars. The page colours it by
+    :func:`held` at the same candle.
+    """
+    return [
+        t if a is not None else None
+        for t, a in zip(cols["time_in_position"], cols["action"], strict=True)
+    ]
+
+
 def strip(cols: Columns) -> list[dict]:
     """One Segment strip cell per Segment: its Bars and its net pips.
 
@@ -207,6 +249,9 @@ DERIVED: dict[str, Callable[[Columns], object]] = {
     "changes": changes,
     "includes_final_flatten": includes_final_flatten,
     "cumulative_net": cumulative_net,
+    "spread_cost": spread_cost,
+    "spread_cost_paid": spread_cost_paid,
+    "time_in_position": time_in_position,
     "strip": strip,
 }
 

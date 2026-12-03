@@ -72,6 +72,7 @@ const CANDLE = '#5b6470';
 const WARM_UP = { color: '#e4e7eb', borderColor: '#c3c9d0', wickColor: '#c3c9d0' };
 const DIVIDER = 'rgba(110,120,130,0.6)';
 const BAND = { long: 'rgba(31,157,85,0.16)', short: 'rgba(214,69,69,0.16)' };
+const SIDE = { 1: 'long', [-1]: 'short', 0: 'flat' };  // a Position -> its side's name
 
 // ================================================================ formatting
 const fmtTime = t => new Date(t * 1000).toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
@@ -196,8 +197,88 @@ price.attachPrimitive(new Bands(D.bands, D.reversals));
 LWC.createSeriesMarkers(price, D.forced_flat.map(k =>
   ({ time: T(k), position: 'aboveBar', shape: 'square', color: COL.forced, text: 'forced flat', size: 0.6 })));
 
+// ==================================================================== panes
+// Three panes under the price chart, each series straight from D: a null value is a
+// whitespace point (draws nothing). Each pane's first series carries its caption and
+// its own Bands, so bands and reversal dividers run through every pane.
+const pipsFmt = { type: 'custom', formatter: v => v.toFixed(1), minMove: 0.01 };
+const quiet = { priceLineVisible: false, lastValueVisible: false };
+const points = (values, extra = () => ({})) =>
+  values.map((v, k) => (v === null ? { time: T(k) } : { time: T(k), value: v, ...extra(k) }));
+const TIP = { long: 'rgba(31,157,85,0.8)', short: 'rgba(214,69,69,0.8)', flat: 'rgba(150,158,168,0.55)' };
+const MUTED = '#8a929c';
+
+// 1: cumulative net pips over the whole test period, stepped around a 0 baseline
+const cumNet = chart.addSeries(LWC.BaselineSeries, {
+  ...quiet, baseValue: { type: 'price', price: 0 }, lineWidth: 2, lineType: LWC.LineType.WithSteps,
+  topLineColor: COL.long, bottomLineColor: COL.short,
+  topFillColor1: 'rgba(31,157,85,0.18)', topFillColor2: 'rgba(31,157,85,0.02)',
+  bottomFillColor1: 'rgba(214,69,69,0.02)', bottomFillColor2: 'rgba(214,69,69,0.18)',
+  priceFormat: pipsFmt,
+}, 1);
+cumNet.setData(points(D.cumulative_net));
+// 2: the Bar's Spread cost in grey at its own Bar; the Spread cost paid in amber at the
+// earning candle
+const barCost = chart.addSeries(LWC.HistogramSeries, { ...quiet, color: 'rgba(120,130,140,0.45)', base: 0, priceFormat: pipsFmt }, 2);
+barCost.setData(points(D.spread_cost));
+const paidCost = chart.addSeries(LWC.HistogramSeries, { ...quiet, color: COL.forced, base: 0, priceFormat: pipsFmt }, 2);
+paidCost.setData(points(D.spread_cost_paid));
+// 3: Time in position at its own Bar, coloured by the Position held over that candle
+const tip = chart.addSeries(LWC.HistogramSeries, {
+  ...quiet, base: 0, priceFormat: { type: 'custom', formatter: v => v.toFixed(0), minMove: 1 },
+}, 3);
+tip.setData(points(D.time_in_position, k => ({ color: TIP[SIDE[D.held[k]]] })));
+
+// Caption: drawn on its pane's own canvas at the top left, so it cannot drift off the
+// pane (DOM overlays did: pane geometry is reported before stretch factors apply).
+// parts: [[text, colour, bold]].
+class Caption {
+  constructor() { this.parts = []; }
+  attached({ requestUpdate }) { this.req = requestUpdate; }
+  detached() { this.req = null; }
+  set(parts) { this.parts = parts; if (this.req) this.req(); }
+  updateAllViews() {}
+  paneViews() { const self = this; return [{ zOrder: () => 'top', renderer: () => ({ draw: t => self.paint(t) }) }]; }
+  paint(target) {
+    target.useMediaCoordinateSpace(({ context: ctx }) => {
+      ctx.textBaseline = 'top';
+      const font = b => `${b ? 600 : 400} 11px system-ui,-apple-system,sans-serif`;
+      let w = 0; for (const [t, , b] of this.parts) { ctx.font = font(b); w += ctx.measureText(t).width; }
+      ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.fillRect(6, 3, w + 10, 16);
+      let x = 11;
+      for (const [t, c, b] of this.parts) { ctx.font = font(b); ctx.fillStyle = c || '#3a414a'; ctx.fillText(t, x, 6); x += ctx.measureText(t).width; }
+    });
+  }
+}
+const orDash = (v, f) => (v === null ? '–' : f(v));
+const panes = [
+  { series: cumNet, title: 'Cumulative net pips', fmt: k => {
+    const v = D.cumulative_net[k];
+    return [[sg(v), v < 0 ? COL.short : COL.long, true], [' net', null], [' pips, test period so far', MUTED]];
+  } },
+  { series: barCost, title: 'Spread cost', fmt: k => [
+    [orDash(D.spread_cost_paid[k], v => `${v.toFixed(2)} paid`), COL.forced, true],
+    [` · Bar's ${orDash(D.spread_cost[k], v => v.toFixed(2))}`, null],
+  ] },
+  { series: tip, title: 'Time in position', fmt: k => D.time_in_position[k] === null ? [['–', null]]
+    : [[String(D.time_in_position[k]), null, true], [' Bars, as observed when deciding', MUTED]] },
+];
+for (const p of panes) {
+  p.series.attachPrimitive(new Bands(D.bands, D.reversals));
+  p.cap = new Caption();
+  p.series.attachPrimitive(p.cap);
+}
+function renderCaptions(k) {
+  for (const p of panes) p.cap.set([[p.title, '#1b1f24', true], ...(k === undefined ? [] : [[' · ', null], ...p.fmt(k)])]);
+}
+renderCaptions(undefined);
+// about 13% of the height per pane, price keeps the rest; separators stay draggable
+const PANE_SHARE = 0.13;
+chart.panes().forEach((p, i) => p.setStretchFactor(i === 0 ? 1 - PANE_SHARE * panes.length : PANE_SHARE));
+
 // ========================================================= Segment dividers
-chart.panes()[0].attachPrimitive(new SegmentDividers(D.segments, { labels: true }));
+// through every pane; labels only on the price pane
+chart.panes().forEach((p, i) => p.attachPrimitive(new SegmentDividers(D.segments, { labels: i === 0 })));
 
 // =================================================================== legend
 // Fixed at the top left, so it never covers the candles. Line 1: the Bar under the cursor.
@@ -210,7 +291,6 @@ function legendLine1(k) {
 // Line 2: the Agent's state at the Bar, from the trace row and D's Position structures.
 const changeAt = new Map(D.changes.map(c => [c.at, c.kind]));
 const flattenIncluded = new Set(D.includes_final_flatten);
-const SIDE = { 1: 'long', [-1]: 'short', 0: 'flat' };
 const pill = p => `<span class="pill ${SIDE[p]}">${SIDE[p]}</span>`;
 function legendLine2(k) {
   if (D.warm_up[k]) return '<span class="muted">Warm-up · no Action</span>';
@@ -232,6 +312,7 @@ function onHover(p) {
   const k = p.time !== undefined && p.point ? idxOfTime.get(p.time) : undefined;
   legend1.innerHTML = k === undefined ? legendIdle() : legendLine1(k);
   legend2.innerHTML = k === undefined ? '' : legendLine2(k);
+  renderCaptions(k);
 }
 chart.subscribeCrosshairMove(onHover);
 legend1.innerHTML = legendIdle();
