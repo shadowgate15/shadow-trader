@@ -1,0 +1,405 @@
+<!doctype html>
+<!--
+  PROTOTYPE, throwaway (ticket "Prototype: How Position changes are marked on the chart", #211).
+  Question: how should Position changes look on the candlestick chart?
+  Three structurally different variants on one page, switched by ?variant=A|B|C
+  (floating bar at the bottom, or the left/right arrow keys). Built from the REAL
+  per-Bar trace of the selected Agent on the test period (shape per #210).
+
+  Scaffolding, NOT part of the question (navigation is its own ticket):
+    n / p      jump to the next / previous Position change
+    a          anchor: draw a change on the DECISION Bar (where the Action is chosen,
+               at its close) or on the EARNING Bar (the next candle, whose body the
+               new Position earns; Open == previous Close on this data)
+    d          data: real Agent (77 changes) or a synthetic busy Agent (thousands)
+  Thin grey vertical hairlines are Segment starts (weekend Gaps take no space).
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PROTOTYPE: Position change markers</title>
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.3.0/dist/lightweight-charts.standalone.production.js"
+        integrity="sha384-qGyrXqhWsMe1Lr86L5fJi0yolgjPNWh66KdDZpqJs28GQzwhNfqrIi26VP6NJ0EP"
+        crossorigin="anonymous"></script>
+<style>
+  :root { --long:#1f9d55; --short:#d64545; --flat:#7a8594; --forced:#d98e04; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; font:13px/1.35 system-ui,-apple-system,sans-serif; color:#1b1f24; background:#fff; }
+  #wrap { display:flex; height:100%; }
+  #chart { flex:1; position:relative; min-width:0; }
+  #side { width:280px; border-left:1px solid #e3e6ea; padding:14px 16px; overflow:auto; display:none; background:#fafbfc; }
+  #side h3 { margin:0 0 8px; font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:#56606b; }
+  #side table, .tip table, #legend table { border-collapse:collapse; }
+  td { padding:1px 8px 1px 0; vertical-align:top; white-space:nowrap; }
+  td:first-child { color:#6b7480; }
+  .tip { position:absolute; z-index:5; pointer-events:none; background:#fff; border:1px solid #cfd5db;
+         border-radius:6px; padding:8px 10px; box-shadow:0 4px 14px rgba(0,0,0,.12); display:none; font-size:12px; }
+  #legend { position:absolute; z-index:5; left:10px; top:8px; pointer-events:none; font-size:12px;
+            background:rgba(255,255,255,.85); padding:4px 8px; border-radius:4px; display:none; }
+  #legend .row { display:flex; gap:14px; flex-wrap:wrap; }
+  #legend b { font-weight:600; }
+  .pill { display:inline-block; padding:0 6px; border-radius:9px; color:#fff; font-size:11px; font-weight:600; }
+  .long{background:var(--long)} .short{background:var(--short)} .flat{background:var(--flat)} .forced{background:var(--forced)}
+  .hl { margin-top:6px; padding-top:6px; border-top:1px dashed #d5dae0; }
+  .warn { color:var(--forced); font-weight:600; }
+  /* prototype switcher: deliberately not part of the design */
+  #switcher { position:fixed; z-index:10; left:50%; bottom:16px; transform:translateX(-50%);
+              background:#111; color:#fff; border-radius:999px; padding:6px 8px; display:flex; gap:6px; align-items:center;
+              box-shadow:0 6px 20px rgba(0,0,0,.35); font:12px/1 ui-monospace,Menlo,monospace; }
+  #switcher button { background:#333; color:#fff; border:0; border-radius:999px; padding:6px 10px; cursor:pointer; font:inherit; }
+  #switcher button:hover { background:#555; }
+  #switcher .label { padding:0 8px; min-width:230px; text-align:center; }
+  #switcher .sub { color:#9aa3ad; }
+  #key { position:fixed; z-index:10; right:12px; bottom:16px; background:rgba(17,17,17,.85); color:#ddd; border-radius:8px;
+         padding:8px 10px; font:11px/1.5 ui-monospace,Menlo,monospace; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="chart"><div class="tip" id="tip"></div><div id="legend"></div></div>
+  <aside id="side"><h3>Bar under cursor</h3><div id="sideBody">Hover a candle.</div></aside>
+</div>
+<div id="switcher">
+  <button id="prev" title="previous variant (←)">◀</button>
+  <span class="label"><span id="vlabel"></span><br><span class="sub" id="vsub"></span></span>
+  <button id="next" title="next variant (→)">▶</button>
+</div>
+<div id="key">← → variant · n/p change · a anchor · d data</div>
+<script id="trace" type="application/json">/*TRACE*/</script>
+<script>
+const LWC = LightweightCharts;
+const PIP = 0.0001;
+const COL = { long:'#1f9d55', short:'#d64545', flat:'#7a8594', forced:'#d98e04' };
+const BAND = { 1:'rgba(31,157,85,0.16)', [-1]:'rgba(214,69,69,0.16)' };
+const NAME = { 1:'long', 0:'flat', [-1]:'short' };
+const VARIANTS = {
+  A: 'Markers on the candles',
+  B: 'Shaded bands behind candles',
+  C: 'Position pane under the chart',
+};
+const params = new URLSearchParams(location.search);
+let variant = VARIANTS[params.get('variant')] ? params.get('variant') : 'A';
+let anchor = params.get('anchor') === 'earning' ? 'earning' : 'decision';
+let dataset = params.get('data') === 'busy' ? 'busy' : 'real';
+
+// ---------- data ----------
+const raw = JSON.parse(document.getElementById('trace').textContent);
+const N = raw.time.length;
+
+function makeBusy(src) {
+  // Synthetic busy Agent over the same candles: flips with p=0.06 per Bar, same cost rule
+  // (half the Bar's Spread cost per unit of Position crossed), same final flatten fold-in.
+  let s = 7; const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
+  const out = { ...src, action:[], position:[], reward:[], cost_charged:[], time_in_position:[] };
+  let i = 0;
+  while (i < N) {
+    let j = i; while (j + 1 < N && src.segment[j + 1] === src.segment[i]) j++;
+    let pos = 0, tip = 0;
+    for (let k = i; k <= j; k++) {
+      if (src.action[k] === null) { // Warm-up or last Bar: copy the shape
+        out.action.push(null); out.position.push(0); out.reward.push(null); out.cost_charged.push(null); out.time_in_position.push(null);
+        continue;
+      }
+      let target = pos;
+      if (rnd() < 0.06) { const opts = [-1,0,1].filter(x => x !== pos); target = opts[Math.floor(rnd()*2)]; }
+      const cost = src.bar_spread_cost[k] / 2 * Math.abs(target - pos);
+      const move = (src.close[k + 1] - src.close[k]) / PIP;
+      out.time_in_position.push(tip);
+      tip = target === pos ? tip + 1 : 0;
+      out.action.push(NAME[target]); out.position.push(target);
+      out.reward.push(+(target * move - cost).toFixed(4)); out.cost_charged.push(+cost.toFixed(4));
+      pos = target;
+    }
+    // fold the final flatten into the last Action row, like score()
+    const last = j - 1, flat = src.bar_spread_cost[j] / 2 * Math.abs(pos);
+    out.reward[last] = +(out.reward[last] - flat).toFixed(4); out.cost_charged[last] = +(out.cost_charged[last] + flat).toFixed(4);
+    i = j + 1;
+  }
+  return out;
+}
+
+function derive(d) {
+  // Position changes, read off the trace: row i is a change when the Position held
+  // after its Action differs from the row before (same Segment). The Segment's last
+  // Bar has no Action and is flat, so a change there is the forced final flatten.
+  const changes = [], segStart = [], cum = new Array(N);
+  let net = 0;
+  for (let i = 0; i < N; i++) {
+    if (i === 0 || d.segment[i] !== d.segment[i - 1]) segStart.push(i);
+    if (d.reward[i] !== null) net += d.reward[i];
+    cum[i] = net;
+    if (i === 0 || d.segment[i] !== d.segment[i - 1]) continue;
+    const from = d.position[i - 1], to = d.position[i];
+    if (from === to) continue;
+    const forced = d.action[i] === null;
+    // cost: the forced flatten's cost is folded into the previous (last Action) row
+    changes.push({ i, from, to, forced, reversal: from * to === -1,
+                   cost: forced ? null : d.cost_charged[i] });
+  }
+  const isLastAction = new Uint8Array(N);
+  for (let k = 0; k < segStart.length; k++) {
+    const end = (k + 1 < segStart.length ? segStart[k + 1] : N) - 1;
+    isLastAction[end - 1] = 1;
+  }
+  return { changes, segStart, cum, isLastAction };
+}
+
+const DATA = { real: raw };
+let d, info;
+function loadData() {
+  if (!DATA[dataset]) DATA[dataset] = makeBusy(raw);
+  d = DATA[dataset]; info = derive(d);
+}
+loadData();
+
+const candles = () => Array.from({ length: N }, (_, i) => ({ time: d.time[i], open: d.open[i], high: d.high[i], low: d.low[i], close: d.close[i] }));
+const idxOfTime = new Map(raw.time.map((t, i) => [t, i]));
+// where a change is drawn: decision Bar, or the next candle whose body it earns
+const drawAt = c => (anchor === 'earning' && !c.forced) ? Math.min(c.i + 1, N - 1) : c.i;
+
+// ---------- primitive: vertical spans + lines (bands, dividers, Segment hairlines) ----------
+class Spans {
+  constructor() { this.spans = []; this.lines = []; }
+  attached({ chart, requestUpdate }) { this.chart = chart; this.req = requestUpdate; }
+  detached() {}
+  set(spans, lines) { this.spans = spans; this.lines = lines; this.req && this.req(); }
+  updateAllViews() {}
+  paneViews() {
+    const self = this;
+    return [{ zOrder: () => 'bottom', renderer: () => ({ draw() {}, drawBackground(target) { self.paint(target); } }) }];
+  }
+  paint(target) {
+    const ts = this.chart.timeScale(), vr = ts.getVisibleLogicalRange();
+    if (!vr) return;
+    const lo = Math.floor(vr.from) - 2, hi = Math.ceil(vr.to) + 2;
+    const x0 = ts.logicalToCoordinate(0), x1 = ts.logicalToCoordinate(1);
+    const half = (x1 - x0) / 2;
+    target.useBitmapCoordinateSpace(({ context: ctx, horizontalPixelRatio: hr, bitmapSize }) => {
+      for (const s of this.spans) {
+        if (s.to < lo || s.from > hi) continue;
+        const a = ts.logicalToCoordinate(s.from) - half, b = ts.logicalToCoordinate(s.to) + half;
+        ctx.fillStyle = s.color;
+        ctx.fillRect(Math.round(a * hr), 0, Math.max(1, Math.round((b - a) * hr)), bitmapSize.height);
+      }
+      for (const l of this.lines) {
+        if (l.at < lo || l.at > hi) continue;
+        const x = Math.round((ts.logicalToCoordinate(l.at) + (l.edge === 'left' ? -half : l.edge === 'right' ? half : 0)) * hr);
+        ctx.strokeStyle = l.color; ctx.lineWidth = (l.width || 1) * hr;
+        ctx.setLineDash(l.dash ? l.dash.map(v => v * hr) : []);
+        ctx.beginPath(); ctx.moveTo(x + .5, 0); ctx.lineTo(x + .5, bitmapSize.height); ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    });
+  }
+}
+
+// ---------- chart ----------
+const host = document.getElementById('chart');
+const tipEl = document.getElementById('tip'), legendEl = document.getElementById('legend');
+const side = document.getElementById('side'), sideBody = document.getElementById('sideBody');
+let chart, price, posSeries, spans, markers, posMarkers;
+
+const fmtTime = t => new Date(t * 1000).toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+const pill = (p, extra) => `<span class="pill ${extra || NAME[p]}">${extra === 'forced' ? 'forced flat' : NAME[p]}</span>`;
+const sg = x => (x > 0 ? '+' : '') + x.toFixed(2);
+
+function segmentHairlines() {
+  return info.segStart.slice(1).map(i => ({ at: i, edge: 'left', color: 'rgba(120,130,140,0.45)' }));
+}
+
+function build() {
+  if (chart) chart.remove();
+  side.style.display = variant === 'C' ? 'block' : 'none';
+  tipEl.style.display = 'none'; legendEl.style.display = variant === 'B' ? 'block' : 'none';
+  chart = LWC.createChart(host, {
+    autoSize: true,
+    layout: { background: { color: '#fff' }, textColor: '#333', panes: { separatorColor: '#e3e6ea' } },
+    grid: { vertLines: { visible: false }, horzLines: { color: '#f0f2f4' } },
+    crosshair: { mode: LWC.CrosshairMode.Normal },
+    timeScale: { timeVisible: true, secondsVisible: false, enableConflation: true, minBarSpacing: 0.001, rightOffset: 4 },
+    rightPriceScale: { borderVisible: false },
+  });
+  price = chart.addSeries(LWC.CandlestickSeries, {
+    upColor: '#ffffff', downColor: '#5b6470', borderUpColor: '#5b6470', borderDownColor: '#5b6470',
+    wickUpColor: '#5b6470', wickDownColor: '#5b6470', priceLineVisible: false, lastValueVisible: false,
+    priceFormat: { type: 'price', precision: 5, minMove: 0.00001 },
+  });
+  // Neutral grey candles on purpose: green/red is reserved for the Agent's Position.
+  price.setData(candles());
+  spans = new Spans(); price.attachPrimitive(spans);
+  posSeries = null; posMarkers = null;
+  markers = LWC.createSeriesMarkers(price, []);
+  if (variant === 'C') {
+    posSeries = chart.addSeries(LWC.HistogramSeries, { priceLineVisible: false, lastValueVisible: false, base: 0,
+      priceFormat: { type: 'custom', formatter: v => NAME[Math.round(v)] || '' } }, 1);
+    chart.panes()[1].setHeight(110);
+    posMarkers = LWC.createSeriesMarkers(posSeries, []);
+  }
+  paint();
+  chart.subscribeCrosshairMove(onHover);
+  jumpTo(firstInteresting());
+}
+
+function paint() {
+  const ch = info.changes;
+  const lines = segmentHairlines();
+  let ms = [], spanList = [];
+  if (variant === 'A') {
+    ms = ch.map(c => {
+      const t = d.time[drawAt(c)];
+      if (c.forced) return { time: t, position: c.from > 0 ? 'aboveBar' : 'belowBar', shape: 'square', color: COL.forced, text: 'end', size: 1 };
+      if (c.to === 0) return { time: t, position: c.from > 0 ? 'aboveBar' : 'belowBar', shape: 'circle', color: COL.flat, text: 'exit', size: 1 };
+      const up = c.to > 0;
+      return { time: t, position: up ? 'belowBar' : 'aboveBar', shape: up ? 'arrowUp' : 'arrowDown',
+               color: up ? COL.long : COL.short, text: c.reversal ? (up ? 'S→L' : 'L→S') : (up ? 'long' : 'short'), size: c.reversal ? 2 : 1 };
+    });
+  } else if (variant === 'B') {
+    // one band per run of a held Position; reversals get a solid divider, forced flatten a dashed amber line
+    const shift = anchor === 'earning' ? 1 : 0;
+    let i = 0;
+    while (i < N) {
+      const p = d.position[i];
+      if (p === 0) { i++; continue; }
+      let j = i; while (j + 1 < N && d.position[j + 1] === p && d.segment[j + 1] === d.segment[i]) j++;
+      spanList.push({ from: i + shift, to: j + shift, color: BAND[p] });
+      i = j + 1;
+    }
+    for (const c of ch) {
+      if (c.reversal) lines.push({ at: drawAt(c), edge: 'left', color: c.to > 0 ? COL.long : COL.short, width: 2 });
+      if (c.forced) {
+        lines.push({ at: c.i, edge: 'right', color: COL.forced, width: 2, dash: [4, 3] });
+        ms.push({ time: d.time[c.i], position: 'aboveBar', shape: 'square', color: COL.forced, text: 'forced flat', size: 0.6 });
+      }
+    }
+  } else {
+    // C: tiny dots on candles (colour = new Position), the Position itself in its own pane
+    ms = ch.map(c => ({ time: d.time[drawAt(c)], position: 'inBar', shape: 'circle', size: 0.5,
+                        color: c.forced ? COL.forced : COL[NAME[c.to]] }));
+    const shift = anchor === 'earning' ? 1 : 0;
+    const hist = Array.from({ length: N }, (_, k) => {
+      const src = k - shift, p = src >= 0 && d.segment[src] === d.segment[k] ? d.position[src] : 0;
+      return { time: d.time[k], value: p, color: p > 0 ? COL.long : p < 0 ? COL.short : 'rgba(0,0,0,0)' };
+    });
+    posSeries.setData(hist);
+    posMarkers.setMarkers(ch.flatMap(c => {
+      if (c.forced) return [{ time: d.time[c.i], position: c.from > 0 ? 'aboveBar' : 'belowBar', shape: 'square', color: COL.forced, text: 'forced', size: 0.6 }];
+      if (c.reversal) return [{ time: d.time[drawAt(c)], position: c.to > 0 ? 'aboveBar' : 'belowBar', shape: c.to > 0 ? 'arrowUp' : 'arrowDown', color: COL[NAME[c.to]], text: 'rev', size: 0.6 }];
+      return [];
+    }));
+  }
+  markers.setMarkers(ms);
+  spans.set(spanList, lines);
+  updateSwitcher();
+}
+
+// ---------- hover ----------
+function rowHtml(k) {
+  // Candle k: the Position earning its body was decided at Bar k-1; the Action at its close is row k.
+  const seg = d.segment[k], prevSame = k > 0 && d.segment[k - 1] === seg;
+  const heldOver = prevSame ? d.position[k - 1] : 0;
+  const earned = prevSame && d.reward[k - 1] !== null ? d.reward[k - 1] : null;
+  const ch = info.changes.find(c => c.i === k);
+  let h = `<table>
+    <tr><td>time</td><td><b>${fmtTime(d.time[k])}</b></td></tr>
+    <tr><td>Segment</td><td>${seg + 1} of ${info.segStart.length}</td></tr>
+    <tr><td>Mid O/H/L/C</td><td>${d.open[k].toFixed(5)} ${d.high[k].toFixed(5)} ${d.low[k].toFixed(5)} ${d.close[k].toFixed(5)}</td></tr>
+    <tr><td>held over candle</td><td>${pill(heldOver)} ${earned === null ? '' : sg(earned) + ' pips'}</td></tr>`;
+  if (d.action[k] === null) {
+    h += `<tr><td>Action at close</td><td>${prevSame ? 'none: last Bar of Segment' : 'none: Warm-up'}</td></tr>`;
+  } else {
+    h += `<tr><td>Action at close</td><td>${pill(d.position[k])}</td></tr>
+      <tr><td>Reward</td><td>${sg(d.reward[k])} pips (over next candle)</td></tr>
+      <tr><td>Spread cost paid</td><td>${d.cost_charged[k].toFixed(2)} pips</td></tr>
+      <tr><td>Bar Spread cost</td><td>${d.bar_spread_cost[k].toFixed(2)} pips</td></tr>
+      <tr><td>Time in position</td><td>${d.time_in_position[k]} Bars</td></tr>`;
+  }
+  h += `<tr><td>cumulative net</td><td>${sg(info.cum[k])} pips</td></tr></table>`;
+  if (ch) {
+    const kind = ch.forced ? '<span class="warn">forced final flatten</span>' : ch.reversal ? 'direct reversal' : ch.to === 0 ? 'exit to flat' : 'entry';
+    h += `<div class="hl">Position change: ${pill(ch.from)} → ${ch.forced ? pill(0, 'forced') : pill(ch.to)} · ${kind}</div>`;
+  }
+  if (info.isLastAction[k] && d.position[k] !== 0) {
+    h += `<div class="hl warn">Reward and cost include the forced final flatten at the next Bar.</div>`;
+  }
+  return h;
+}
+
+function onHover(p) {
+  if (!p.time || !p.point || !idxOfTime.has(p.time)) {
+    tipEl.style.display = 'none'; if (variant === 'B') legendEl.innerHTML = legendIdle(); return;
+  }
+  const k = idxOfTime.get(p.time);
+  if (variant === 'A') {
+    tipEl.innerHTML = rowHtml(k); tipEl.style.display = 'block';
+    const w = tipEl.offsetWidth, hgt = tipEl.offsetHeight;
+    let x = p.point.x + 16, y = p.point.y + 16;
+    if (x + w > host.clientWidth - 60) x = p.point.x - w - 16;
+    if (y + hgt > host.clientHeight - 30) y = p.point.y - hgt - 16;
+    tipEl.style.left = x + 'px'; tipEl.style.top = y + 'px';
+  } else if (variant === 'B') {
+    legendEl.innerHTML = legendHtml(k);
+  } else {
+    sideBody.innerHTML = rowHtml(k);
+  }
+}
+
+function legendIdle() { return `<div class="row"><b>EUR/USD Mid, test period</b><span>${info.changes.length} Position changes</span></div>`; }
+function legendHtml(k) {
+  // one dense line, TradingView-style
+  const seg = d.segment[k], prevSame = k > 0 && d.segment[k - 1] === seg;
+  const held = prevSame ? d.position[k - 1] : 0, ch = info.changes.find(c => c.i === k);
+  const act = d.action[k] === null ? (prevSame ? 'last Bar' : 'Warm-up') : `${pill(d.position[k])} R ${sg(d.reward[k])} · cost ${d.cost_charged[k].toFixed(2)} · TiP ${d.time_in_position[k]}`;
+  return `<div class="row"><b>${fmtTime(d.time[k])}</b><span>Seg ${seg + 1}</span>
+    <span>O ${d.open[k].toFixed(5)} H ${d.high[k].toFixed(5)} L ${d.low[k].toFixed(5)} C ${d.close[k].toFixed(5)}</span></div>
+    <div class="row"><span>held ${pill(held)}</span><span>Action ${act}</span><span>cum ${sg(info.cum[k])}</span>
+    ${ch ? `<span class="${ch.forced ? 'warn' : ''}">${ch.forced ? 'forced final flatten' : ch.reversal ? 'reversal' : ch.to === 0 ? 'exit' : 'entry'}</span>` : ''}
+    ${info.isLastAction[k] && d.position[k] !== 0 ? '<span class="warn">incl. forced flatten</span>' : ''}</div>`;
+}
+
+// ---------- scaffolding: navigation + switcher ----------
+let cursor = 0;
+function firstInteresting() {
+  // open on the first reversal so every glyph shows up early
+  const r = info.changes.findIndex(c => c.reversal); return r < 0 ? 0 : r;
+}
+function jumpTo(ci) {
+  if (!info.changes.length) { chart.timeScale().fitContent(); return; }
+  cursor = (ci + info.changes.length) % info.changes.length;
+  const at = info.changes[cursor].i;
+  chart.timeScale().setVisibleLogicalRange({ from: at - 60, to: at + 60 });
+  updateSwitcher();
+}
+function updateSwitcher() {
+  const keys = Object.keys(VARIANTS);
+  document.getElementById('vlabel').textContent = `${variant} (${VARIANTS[variant]})`;
+  document.getElementById('vsub').textContent =
+    `anchor: ${anchor} Bar · data: ${dataset} · change ${cursor + 1}/${info.changes.length}`;
+  const q = new URLSearchParams({ variant, anchor, data: dataset });
+  history.replaceState(null, '', '?' + q);
+  if (variant === 'B' && legendEl) legendEl.innerHTML = legendIdle();
+}
+function cycle(step) {
+  const keys = Object.keys(VARIANTS);
+  variant = keys[(keys.indexOf(variant) + step + keys.length) % keys.length];
+  const range = chart.timeScale().getVisibleLogicalRange();
+  build(); if (range) chart.timeScale().setVisibleLogicalRange(range);
+}
+document.getElementById('prev').onclick = () => cycle(-1);
+document.getElementById('next').onclick = () => cycle(1);
+addEventListener('keydown', e => {
+  if (e.target.closest('input,textarea,[contenteditable]')) return;
+  if (e.key === 'ArrowLeft') { cycle(-1); e.preventDefault(); }
+  else if (e.key === 'ArrowRight') { cycle(1); e.preventDefault(); }
+  else if (e.key === 'n') jumpTo(cursor + 1);
+  else if (e.key === 'p') jumpTo(cursor - 1);
+  else if (e.key === 'a') { anchor = anchor === 'decision' ? 'earning' : 'decision'; paint(); }
+  else if (e.key === 'd') {
+    dataset = dataset === 'real' ? 'busy' : 'real'; loadData();
+    const range = chart.timeScale().getVisibleLogicalRange(); build(); if (range) chart.timeScale().setVisibleLogicalRange(range);
+  }
+});
+build();
+</script>
+</body>
+</html>
