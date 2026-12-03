@@ -1,0 +1,373 @@
+<!doctype html>
+<!--
+  PROTOTYPE — throwaway. Not the viewer. Lives on branch prototype/segment-navigation only.
+
+  Question (wayfinder ticket "Prototype: Navigating the test period's Segments", #212):
+  how does a reader move through the test period's 68 Segments, what is the default
+  view, and how is a Segment boundary marked when Gaps take no horizontal space?
+
+  Three variants, switchable via ?variant=A|B|C and the floating bottom bar (← / → keys):
+    A  Continuous      — one chart of all ~93k Bars, zoom and pan only.
+    B  One at a time   — one Segment loaded at a time, picked from a selector ([ / ] keys).
+    C  Both            — the continuous chart plus a Segment strip that jumps to a Segment
+                          and shows where the viewport is ([ / ] keys jump too).
+  Orthogonal controls (top-right): boundary marker style (?boundary=) and default view (?start=).
+
+  Data is SYNTHETIC: a seeded random walk of Mid OHLC shaped like the real test period
+  (68 weekly Segments, 93,080 Bars total, M5, weekend Gaps) and a random Agent Position
+  track. Position marking itself is a separate ticket (#211), so it is only hinted at here.
+  Open by double-clicking; needs network for the pinned lightweight-charts tag.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PROTOTYPE · Segment navigation</title>
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.3.0/dist/lightweight-charts.standalone.production.js"
+        integrity="sha384-qGyrXqhWsMe1Lr86L5fJi0yolgjPNWh66KdDZpqJs28GQzwhNfqrIi26VP6NJ0EP"
+        crossorigin="anonymous"></script>
+<style>
+  :root { --bg:#fff; --fg:#1d2330; --muted:#6b7280; --line:#e5e7eb; --accent:#2563eb; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; font: 13px/1.4 system-ui, -apple-system, sans-serif; color:var(--fg); background:var(--bg); }
+  #app { display:flex; flex-direction:column; height:100%; }
+  header { display:flex; align-items:center; gap:12px; padding:8px 12px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header h1 { font-size:14px; margin:0; font-weight:600; }
+  header .sub { color:var(--muted); }
+  header .spacer { flex:1; }
+  header label { color:var(--muted); }
+  select, button { font:inherit; }
+  button { border:1px solid var(--line); background:#f9fafb; border-radius:6px; padding:3px 9px; cursor:pointer; }
+  button:hover { background:#eef2ff; }
+  #nav { display:flex; align-items:center; gap:8px; padding:6px 12px; border-bottom:1px solid var(--line); min-height:38px; }
+  #nav:empty { display:none; }
+  #chart { flex:1; min-height:200px; position:relative; }
+  #strip { position:relative; height:34px; margin:6px 12px 0; display:flex; border:1px solid var(--line); border-radius:4px; overflow:hidden; cursor:pointer; }
+  #strip .cell { height:100%; border-right:1px solid rgba(255,255,255,.7); position:relative; }
+  #strip .cell:last-child { border-right:0; }
+  #strip .cell span { position:absolute; left:2px; bottom:1px; font-size:9px; color:rgba(0,0,0,.55); pointer-events:none; }
+  #strip .brush { position:absolute; top:0; bottom:0; border:2px solid var(--accent); background:rgba(37,99,235,.12); pointer-events:none; border-radius:3px; }
+  #strip-legend { margin:2px 12px 0; color:var(--muted); font-size:11px; }
+  #state { font: 11px/1.4 ui-monospace, Menlo, monospace; color:var(--muted); padding:6px 12px 54px; border-top:1px solid var(--line); white-space:pre-wrap; }
+  #switcher { position:fixed; left:50%; bottom:12px; transform:translateX(-50%); display:flex; align-items:center; gap:10px;
+              background:#111827; color:#fff; padding:6px 10px; border-radius:999px; box-shadow:0 6px 20px rgba(0,0,0,.25); z-index:10; }
+  #switcher button { background:transparent; color:#fff; border:0; font-size:16px; padding:0 6px; }
+  #switcher .lbl { font-weight:600; min-width:200px; text-align:center; }
+  #switcher .tag { font-size:10px; background:#f59e0b; color:#111; border-radius:4px; padding:1px 5px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>Agent · test period</h1>
+    <span class="sub" id="summary"></span>
+    <span class="spacer"></span>
+    <label>Boundary
+      <select id="boundary">
+        <option value="none">none</option>
+        <option value="line">divider line</option>
+        <option value="label">divider + label</option>
+        <option value="shade">alternating shade</option>
+        <option value="shade-label">shade + label</option>
+      </select>
+    </label>
+    <label>Default view
+      <select id="start">
+        <option value="all">whole test period</option>
+        <option value="first">first Segment</option>
+        <option value="last">last Segment</option>
+      </select>
+    </label>
+  </header>
+  <div id="nav"></div>
+  <div id="chart"></div>
+  <div id="state"></div>
+</div>
+<div id="switcher">
+  <span class="tag">PROTOTYPE</span>
+  <button id="prev" title="previous variant (←)">‹</button>
+  <span class="lbl" id="vlabel"></span>
+  <button id="next" title="next variant (→)">›</button>
+</div>
+
+<script>
+const LWC = window.LightweightCharts;
+const VARIANTS = { A: 'Continuous', B: 'One Segment at a time', C: 'Both: chart + Segment strip' };
+const KEYS = Object.keys(VARIANTS);
+const params = new URLSearchParams(location.search);
+const state = {
+  variant: KEYS.includes(params.get('variant')) ? params.get('variant') : 'A',
+  boundary: params.get('boundary') || 'label',
+  start: params.get('start') || 'all',
+  segment: 0,   // B: loaded Segment; A/C: last jumped-to Segment
+};
+
+// ---------- synthetic test period ----------
+function mulberry32(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a);
+  t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const t0 = performance.now();
+const rnd = mulberry32(42);
+const N_SEG = 68, TOTAL = 93080, M5 = 300;
+// Week lengths: mostly a full 1,440-Bar week, some holiday-short ones, scaled to sum to TOTAL.
+let lens = Array.from({ length: N_SEG }, () => rnd() < 0.12 ? 1000 + Math.floor(rnd() * 300) : 1440);
+const scale = TOTAL / lens.reduce((a, b) => a + b, 0);
+lens = lens.map(l => Math.max(300, Math.round(l * scale)));
+lens[N_SEG - 1] += TOTAL - lens.reduce((a, b) => a + b, 0);
+
+const bars = [];          // {time, open, high, low, close}, all Segments concatenated
+const segs = [];          // {i, from, to (inclusive logical idx), t0, t1, n, net}
+const pos = [];           // Position held after each Bar's Action: -1/0/1
+let mid = 1.0850, weekStart = Date.UTC(2025, 5, 1, 21, 0) / 1000; // a Sunday 21:00 UTC
+let p = 0, net = 0;
+for (let s = 0; s < N_SEG; s++) {
+  const from = bars.length; net = 0;
+  mid += (rnd() - 0.5) * 0.004;                       // weekend Gap jump
+  for (let k = 0; k < lens[s]; k++) {
+    const t = weekStart + k * M5;
+    const o = mid, vol = 0.00012 * (0.6 + rnd());
+    let h = o, l = o, c = o;
+    for (let j = 0; j < 4; j++) { c += (rnd() - 0.5) * vol * 2; h = Math.max(h, c); l = Math.min(l, c); }
+    h += rnd() * vol * 0.5; l -= rnd() * vol * 0.5;
+    bars.push({ time: t, open: o, high: h, low: l, close: c });
+    net += p * (c - o) * 1e4;
+    if (rnd() < 1 / 40) p = [-1, 0, 1][Math.floor(rnd() * 3)];
+    if (k === lens[s] - 1) p = 0;                     // flatten at Segment end
+    pos.push(p);
+    mid = c;
+  }
+  segs.push({ i: s, from, to: bars.length - 1, t0: bars[from].time, t1: bars[bars.length - 1].time, n: lens[s], net });
+  weekStart += 7 * 86400;
+}
+const genMs = performance.now() - t0;
+
+// ---------- helpers ----------
+const fmtDay = t => new Date(t * 1000).toLocaleDateString('en-GB', { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short' });
+const fmtDate = t => new Date(t * 1000).toISOString().slice(0, 10);
+const segLabel = s => `S${s.i + 1} · ${fmtDay(s.t0)}`;
+const segOf = idx => { let lo = 0, hi = segs.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (segs[m].from <= idx) lo = m; else hi = m - 1; } return lo; };
+document.getElementById('summary').textContent =
+  `${bars.length.toLocaleString()} Bars · ${segs.length} Segments · ${fmtDate(segs[0].t0)} → ${fmtDate(segs.at(-1).t1)} · synthetic data`;
+
+// ---------- Segment boundary primitive ----------
+// segments: [{from, to, label}] in the logical indices of the data currently loaded.
+class SegmentBoundaries {
+  constructor() { this.segments = []; this.style = 'label'; }
+  attached({ chart, requestUpdate }) { this.chart = chart; this.requestUpdate = requestUpdate; }
+  detached() { this.chart = null; }
+  set(segments, style) { this.segments = segments; this.style = style; this.requestUpdate && this.requestUpdate(); }
+  xEdges() {
+    // logicalToCoordinate only handles whole Bar indices (a fractional one returns 0), so edges
+    // are a Bar's centre ± half the Bar spacing.
+    const ts = this.chart.timeScale();
+    const a = ts.logicalToCoordinate(0), b = ts.logicalToCoordinate(1);
+    const half = a !== null && b !== null ? (b - a) / 2 : 0;
+    return this.segments.map(s => ({ ...s,
+      x0: ts.logicalToCoordinate(s.from) - half, x1: ts.logicalToCoordinate(s.to) + half }));
+  }
+  paneViews() {
+    const self = this;
+    const shade = { zOrder: () => 'bottom', renderer: () => ({ draw: target => {
+      if (!self.chart || !self.style.startsWith('shade')) return;
+      target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
+        ctx.fillStyle = 'rgba(99,102,241,0.07)';
+        for (const s of self.xEdges()) if (s.i % 2 === 1 && s.x1 > 0 && s.x0 < mediaSize.width)
+          ctx.fillRect(s.x0, 0, s.x1 - s.x0, mediaSize.height);
+      });
+    } }) };
+    const lines = { zOrder: () => 'top', renderer: () => ({ draw: target => {
+      if (!self.chart || self.style === 'none') return;
+      target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
+        const edges = self.xEdges();
+        const drawLine = self.style === 'line' || self.style === 'label';
+        const drawLabel = self.style.endsWith('label');
+        ctx.font = '11px system-ui, sans-serif';
+        let lastLabelRight = -Infinity;
+        for (const s of edges) {
+          if (s.x1 < 0 || s.x0 > mediaSize.width) continue;
+          if (drawLine && s.from > 0) {
+            ctx.strokeStyle = 'rgba(107,114,128,0.55)'; ctx.setLineDash([4, 3]); ctx.lineWidth = 1;
+            ctx.beginPath(); ctx.moveTo(Math.round(s.x0) + 0.5, 0); ctx.lineTo(Math.round(s.x0) + 0.5, mediaSize.height); ctx.stroke();
+            ctx.setLineDash([]);
+          }
+          if (drawLabel) {
+            const x = Math.max(s.x0, 0) + 4, w = ctx.measureText(s.label).width;
+            // Only label when it fits in the Segment's width and doesn't collide with the previous label.
+            if (x > lastLabelRight + 6 && x + w < s.x1 - 2) {
+              ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.fillRect(x - 2, 4, w + 4, 15);
+              ctx.fillStyle = '#374151'; ctx.fillText(s.label, x, 15);
+              lastLabelRight = x + w;
+            }
+          }
+        }
+      });
+    } }) };
+    return [shade, lines];
+  }
+}
+
+// ---------- chart lifecycle ----------
+let chart = null, series = null, boundaries = null, lastSetDataMs = 0;
+function buildChart() {
+  if (chart) chart.remove();
+  const el = document.getElementById('chart');
+  chart = LWC.createChart(el, {
+    autoSize: true,
+    layout: { background: { color: '#fff' }, textColor: '#374151' },
+    grid: { vertLines: { color: '#f3f4f6' }, horzLines: { color: '#f3f4f6' } },
+    timeScale: { timeVisible: true, secondsVisible: false, enableConflation: true, minBarSpacing: 0.005, rightOffset: 2 },
+    localization: { priceFormatter: v => v.toFixed(5) },
+    crosshair: { mode: LWC.CrosshairMode.Normal },
+  });
+  series = chart.addSeries(LWC.CandlestickSeries, {
+    upColor: '#16a34a', downColor: '#dc2626', borderVisible: false, wickUpColor: '#16a34a', wickDownColor: '#dc2626',
+    priceFormat: { type: 'price', precision: 5, minMove: 0.00001 },
+  });
+  boundaries = new SegmentBoundaries();
+  chart.panes()[0].attachPrimitive(boundaries);
+  chart.timeScale().subscribeVisibleLogicalRangeChange(onRange);
+}
+function setData(data) {
+  const t = performance.now(); series.setData(data); lastSetDataMs = performance.now() - t;
+}
+function showSegments(range) { // range: logical range to show, in currently loaded indices
+  chart.timeScale().setVisibleLogicalRange(range);
+}
+function fitAll() { chart.timeScale().fitContent(); }
+
+// ---------- variants ----------
+const nav = document.getElementById('nav');
+let strip = null, brush = null;
+
+function renderA() {
+  nav.innerHTML = '';
+  const fit = button('Fit whole period', fitAll);
+  nav.append(fit, hint('Scroll to zoom, drag to pan. Gaps take no space.'));
+  setData(bars);
+  boundaries.set(segs.map(s => ({ ...s, label: segLabel(s) })), state.boundary);
+  applyStart();
+}
+
+function renderB() {
+  nav.innerHTML = '';
+  const sel = document.createElement('select');
+  segs.forEach(s => {
+    const o = document.createElement('option'); o.value = s.i;
+    o.textContent = `S${s.i + 1} · ${fmtDate(s.t0)} → ${fmtDate(s.t1)} · ${s.n.toLocaleString()} Bars · net ${s.net >= 0 ? '+' : ''}${s.net.toFixed(1)} pips`;
+    sel.append(o);
+  });
+  sel.onchange = () => loadSegment(+sel.value);
+  nav.append(button('‹ Prev', () => loadSegment(state.segment - 1)), sel,
+             button('Next ›', () => loadSegment(state.segment + 1)), hint('[ / ] keys step Segments'));
+  nav.sel = sel;
+  state.segment = state.start === 'last' ? segs.length - 1 : 0;
+  loadSegment(state.segment);
+}
+function loadSegment(i) {
+  i = Math.max(0, Math.min(segs.length - 1, i)); state.segment = i;
+  const s = segs[i];
+  setData(bars.slice(s.from, s.to + 1));
+  boundaries.set([{ ...s, from: 0, to: s.n - 1, label: segLabel(s) }], state.boundary);
+  fitAll();
+  if (nav.sel) nav.sel.value = i;
+  renderState();
+}
+
+function renderC() {
+  nav.innerHTML = '';
+  nav.append(button('‹ Prev Segment', () => jump(currentSeg() - 1)), button('Next Segment ›', () => jump(currentSeg() + 1)),
+             button('Fit whole period', fitAll), hint('Click the strip to jump · [ / ] keys step Segments · scroll/drag still work'));
+  setData(bars);
+  boundaries.set(segs.map(s => ({ ...s, label: segLabel(s) })), state.boundary);
+  // Segment strip: one cell per Segment, width ∝ Bars, colour = net pips of the synthetic Agent.
+  strip = document.createElement('div'); strip.id = 'strip';
+  const maxAbs = Math.max(...segs.map(s => Math.abs(s.net)));
+  for (const s of segs) {
+    const c = document.createElement('div'); c.className = 'cell';
+    c.style.flex = `${s.n} 0 0`;
+    const a = 0.15 + 0.6 * Math.abs(s.net) / maxAbs;
+    c.style.background = s.net >= 0 ? `rgba(22,163,74,${a})` : `rgba(220,38,38,${a})`;
+    c.title = `S${s.i + 1} · ${fmtDate(s.t0)} → ${fmtDate(s.t1)} · net ${s.net.toFixed(1)} pips`;
+    if (s.i % 4 === 0) { const sp = document.createElement('span'); sp.textContent = `S${s.i + 1}`; c.append(sp); }
+    c.onclick = () => jump(s.i);
+    strip.append(c);
+  }
+  brush = document.createElement('div'); brush.className = 'brush'; strip.append(brush);
+  const legend = document.createElement('div'); legend.id = 'strip-legend';
+  legend.textContent = 'Segment strip: width ∝ Bars, colour = Segment net pips (green +, red −), blue box = what the chart shows.';
+  document.getElementById('chart').before(strip, legend);
+  applyStart();
+}
+function jump(i) {
+  i = Math.max(0, Math.min(segs.length - 1, i)); state.segment = i;
+  const s = segs[i]; showSegments({ from: s.from - 0.5, to: s.to + 0.5 });
+}
+function currentSeg() { // Segment under the viewport centre
+  const r = chart.timeScale().getVisibleLogicalRange(); if (!r) return 0;
+  return segOf(Math.max(0, Math.min(bars.length - 1, Math.round((r.from + r.to) / 2))));
+}
+function applyStart() {
+  if (state.start === 'all') fitAll();
+  else jump(state.start === 'last' ? segs.length - 1 : 0);
+}
+
+function onRange(r) {
+  if (brush && r) {
+    const a = Math.max(0, r.from) / bars.length, b = Math.min(bars.length, r.to) / bars.length;
+    brush.style.left = `${a * 100}%`; brush.style.width = `${Math.max(0.4, (b - a) * 100)}%`;
+  }
+  renderState();
+}
+
+function render() {
+  document.getElementById('strip')?.remove(); document.getElementById('strip-legend')?.remove();
+  strip = brush = null; nav.sel = null;
+  buildChart();
+  ({ A: renderA, B: renderB, C: renderC })[state.variant]();
+  document.getElementById('vlabel').textContent = `${state.variant} (${VARIANTS[state.variant]})`;
+  document.getElementById('boundary').value = state.boundary;
+  document.getElementById('start').value = state.start;
+  history.replaceState(null, '', `?variant=${state.variant}&boundary=${state.boundary}&start=${state.start}`);
+  renderState();
+}
+
+function renderState() {
+  if (!chart) return;
+  const ts = chart.timeScale(), r = ts.getVisibleLogicalRange();
+  let inView = '-';
+  if (r) {
+    if (state.variant === 'B') inView = `S${state.segment + 1} only (loaded)`;
+    else {
+      const a = segOf(Math.max(0, Math.ceil(r.from))), b = segOf(Math.min(bars.length - 1, Math.floor(r.to)));
+      inView = a === b ? `S${a + 1}` : `S${a + 1}…S${b + 1} (${b - a + 1} Segments)`;
+    }
+  }
+  const visBars = r ? Math.round(r.to - r.from) : 0;
+  document.getElementById('state').textContent =
+`variant=${state.variant}  boundary=${state.boundary}  start=${state.start}
+visible logical range=${r ? `${r.from.toFixed(1)}…${r.to.toFixed(1)}` : '-'}  (~${visBars.toLocaleString()} Bars, ~${(visBars / 288).toFixed(1)} trading days)
+Segments in view=${inView}
+synthetic data build=${genMs.toFixed(0)} ms  last setData=${lastSetDataMs.toFixed(0)} ms  Bars loaded=${(state.variant === 'B' ? segs[state.segment].n : bars.length).toLocaleString()}`;
+}
+
+// ---------- small UI bits ----------
+function button(text, fn) { const b = document.createElement('button'); b.textContent = text; b.onclick = fn; return b; }
+function hint(text) { const s = document.createElement('span'); s.className = 'sub'; s.style.color = 'var(--muted)'; s.textContent = text; return s; }
+function cycle(d) { state.variant = KEYS[(KEYS.indexOf(state.variant) + d + KEYS.length) % KEYS.length]; render(); }
+document.getElementById('prev').onclick = () => cycle(-1);
+document.getElementById('next').onclick = () => cycle(1);
+document.getElementById('boundary').onchange = e => { state.boundary = e.target.value; render(); };
+document.getElementById('start').onchange = e => { state.start = e.target.value; render(); };
+addEventListener('keydown', e => {
+  if (e.target.closest('input, textarea, select, [contenteditable]')) return;
+  if (e.key === 'ArrowLeft') cycle(-1);
+  else if (e.key === 'ArrowRight') cycle(1);
+  else if (e.key === '[' || e.key === ']') {
+    const d = e.key === ']' ? 1 : -1;
+    if (state.variant === 'B') loadSegment(state.segment + d);
+    else if (state.variant === 'C') jump(currentSeg() + d);
+  }
+});
+render();
+</script>
+</body>
+</html>
