@@ -1,0 +1,429 @@
+<!doctype html>
+<!--
+  PROTOTYPE, throwaway (ticket "Prototype: Extra panes under the price chart", #216).
+  Question: which panes, if any, go under the price chart (cumulative net pips, Spread
+  cost, Time in position), how tall, and how they sit with the Position bands and the
+  Segment strip. Four structurally different layouts, switched by ?variant=A|B|C|D
+  (floating bar at the bottom, or the left/right arrow keys). Built from the REAL
+  per-Bar trace of the selected Agent on the test period (shape per #210).
+
+  Already decided and drawn as decided (not under question here):
+    Segment strip above the chart (#212), dashed Segment dividers, bands at the earning
+    Bar with reversal dividers and the amber forced-flat square (#211), fixed two-line
+    legend top left (#211), Warm-up Bars as muted grey candles (#214).
+  Placement inside panes (follows the earning-Bar anchor):
+    cumulative net / gross at candle k = Rewards earned up to and including candle k
+    Spread cost charged on row k is drawn at candle k+1 (where the band starts or ends)
+    the Bar's Spread cost and Time in position are drawn at their own Bar k (as observed)
+
+  Toggles (keys):  c cumulative scope: whole period / reset per Segment
+                   g also draw cumulative GROSS (dashed; gap to net = Spread cost paid)
+                   b bands + dividers extend into the panes, or price pane only
+                   h pane height: small / medium / large share of the chart
+                   d data: real Agent / synthetic busy Agent
+                   [ ] previous / next Segment, f fit whole period
+  Pane separators can be dragged; current heights show in the state line.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PROTOTYPE: Extra panes under the price chart</title>
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.3.0/dist/lightweight-charts.standalone.production.js"
+        integrity="sha384-qGyrXqhWsMe1Lr86L5fJi0yolgjPNWh66KdDZpqJs28GQzwhNfqrIi26VP6NJ0EP"
+        crossorigin="anonymous"></script>
+<style>
+  :root { --long:#1f9d55; --short:#d64545; --flat:#7a8594; --forced:#d98e04; --line:#e3e6ea; --muted:#6b7480; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; font:13px/1.35 system-ui,-apple-system,sans-serif; color:#1b1f24; background:#fff; }
+  #app { display:flex; flex-direction:column; height:100%; }
+  header { display:flex; align-items:center; gap:8px; padding:6px 12px 0; }
+  header h1 { font-size:13px; margin:0 8px 0 0; font-weight:600; }
+  header button { font:inherit; border:1px solid var(--line); background:#f7f8fa; border-radius:6px; padding:2px 9px; cursor:pointer; }
+  #strip { position:relative; height:26px; margin:6px 12px 4px; display:flex; border:1px solid var(--line); border-radius:4px; overflow:hidden; cursor:pointer; }
+  #strip .cell { height:100%; border-right:1px solid rgba(255,255,255,.8); }
+  #strip .brush { position:absolute; top:0; bottom:0; border:2px solid #2563eb; background:rgba(37,99,235,.12); pointer-events:none; border-radius:3px; }
+  #chart { flex:1; position:relative; min-height:0; }
+  #legend { position:absolute; z-index:5; left:10px; top:6px; pointer-events:none; font-size:12px;
+            background:rgba(255,255,255,.85); padding:3px 8px; border-radius:4px; }
+  #legend .row { display:flex; gap:14px; flex-wrap:wrap; }
+  #legend b { font-weight:600; }
+            background:rgba(255,255,255,.85); padding:1px 6px; border-radius:3px; }
+  .pill { display:inline-block; padding:0 6px; border-radius:9px; color:#fff; font-size:11px; font-weight:600; }
+  .long{background:var(--long)} .short{background:var(--short)} .flat{background:var(--flat)} .forced{background:var(--forced)}
+  .warn { color:var(--forced); font-weight:600; }
+  #state { font:11px/1.4 ui-monospace,Menlo,monospace; color:var(--muted); padding:4px 12px 50px; border-top:1px solid var(--line); white-space:pre-wrap; }
+  /* prototype switcher: deliberately not part of the design */
+  #switcher { position:fixed; z-index:10; left:50%; bottom:10px; transform:translateX(-50%);
+              background:#111; color:#fff; border-radius:999px; padding:6px 8px; display:flex; gap:6px; align-items:center;
+              box-shadow:0 6px 20px rgba(0,0,0,.35); font:12px/1 ui-monospace,Menlo,monospace; }
+  #switcher button { background:#333; color:#fff; border:0; border-radius:999px; padding:6px 10px; cursor:pointer; font:inherit; }
+  #switcher .label { padding:0 8px; min-width:300px; text-align:center; }
+  #switcher .sub { color:#9aa3ad; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>EUR/USD Mid · test period</h1>
+    <button id="bPrev">◀ Segment [</button><button id="bNext">Segment ] ▶</button><button id="bFit">Fit whole period (f)</button>
+  </header>
+  <div id="strip"></div>
+  <div id="chart"><div id="legend"></div></div>
+  <div id="state"></div>
+</div>
+<div id="switcher">
+  <button id="prev" title="previous variant (←)">◀</button>
+  <span class="label"><span id="vlabel"></span><br><span class="sub" id="vsub"></span></span>
+  <button id="next" title="next variant (→)">▶</button>
+</div>
+<script id="trace" type="application/json">/*TRACE*/</script>
+<script>
+const LWC = LightweightCharts;
+const PIP = 0.0001;
+const COL = { long:'#1f9d55', short:'#d64545', flat:'#7a8594', forced:'#d98e04' };
+const BAND = { 1:'rgba(31,157,85,0.16)', [-1]:'rgba(214,69,69,0.16)' };
+const NAME = { 1:'long', 0:'flat', [-1]:'short' };
+const VARIANTS = {
+  A: 'No panes: the legend carries it all',
+  B: 'One pane: cumulative net pips',
+  C: 'Three panes: cum net · Spread cost · Time in position',
+  D: 'No panes: cumulative net overlaid on price',
+};
+const params = new URLSearchParams(location.search);
+let variant = VARIANTS[params.get('variant')] ? params.get('variant') : 'A';
+let scope = params.get('scope') === 'segment' ? 'segment' : 'period';
+let gross = params.get('gross') === '1';
+let bandsInPanes = params.get('bands') !== '0';
+let dataset = params.get('data') === 'busy' ? 'busy' : 'real';
+const HEIGHTS = ['small', 'medium', 'large'];
+const SHARE = { B: { small: 0.15, medium: 0.25, large: 0.35 }, C: { small: 0.09, medium: 0.13, large: 0.18 } };
+let height = HEIGHTS.includes(params.get('h')) ? params.get('h') : 'medium';
+
+// ---------- data ----------
+const raw = JSON.parse(document.getElementById('trace').textContent);
+const N = raw.time.length;
+
+function makeBusy(src) {
+  // Synthetic busy Agent over the same candles (same as #211's): flips with p=0.06 per Bar,
+  // half the Bar's Spread cost per unit of Position crossed, final flatten folded in.
+  let s = 7; const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
+  const out = { ...src, action:[], position:[], reward:[], cost_charged:[], time_in_position:[] };
+  let i = 0;
+  while (i < N) {
+    let j = i; while (j + 1 < N && src.segment[j + 1] === src.segment[i]) j++;
+    let pos = 0, tip = 0;
+    for (let k = i; k <= j; k++) {
+      if (src.action[k] === null) {
+        out.action.push(null); out.position.push(0); out.reward.push(null); out.cost_charged.push(null); out.time_in_position.push(null);
+        continue;
+      }
+      let target = pos;
+      if (rnd() < 0.06) { const opts = [-1,0,1].filter(x => x !== pos); target = opts[Math.floor(rnd()*2)]; }
+      const cost = src.bar_spread_cost[k] / 2 * Math.abs(target - pos);
+      const move = (src.close[k + 1] - src.close[k]) / PIP;
+      out.time_in_position.push(tip);
+      tip = target === pos ? tip + 1 : 0;
+      out.action.push(NAME[target]); out.position.push(target);
+      out.reward.push(+(target * move - cost).toFixed(4)); out.cost_charged.push(+cost.toFixed(4));
+      pos = target;
+    }
+    const last = j - 1, flat = src.bar_spread_cost[j] / 2 * Math.abs(pos);
+    out.reward[last] = +(out.reward[last] - flat).toFixed(4); out.cost_charged[last] = +(out.cost_charged[last] + flat).toFixed(4);
+    i = j + 1;
+  }
+  return out;
+}
+
+function derive(d) {
+  // Everything below is what Python would derive in the real viewer (#217); the page only draws.
+  const segStart = [], segEnd = [], changes = [];
+  const warm = new Uint8Array(N), isLastAction = new Uint8Array(N);
+  // per candle k (earning-Bar anchor): what was earned/paid over candle k comes from row k-1
+  const netP = new Float64Array(N), grossP = new Float64Array(N), netS = new Float64Array(N), grossS = new Float64Array(N);
+  const paidAt = new Array(N).fill(null);
+  let nP = 0, gP = 0, nS = 0, gS = 0;
+  for (let k = 0; k < N; k++) {
+    const first = k === 0 || d.segment[k] !== d.segment[k - 1];
+    if (first) { segStart.push(k); if (k) segEnd.push(k - 1); nS = 0; gS = 0; }
+    if (!first && d.reward[k - 1] !== null) {
+      const r = d.reward[k - 1], c = d.cost_charged[k - 1];
+      nP += r; gP += r + c; nS += r; gS += r + c;
+      paidAt[k] = c;
+    }
+    netP[k] = nP; grossP[k] = gP; netS[k] = nS; grossS[k] = gS;
+    if (first) { warm[k] = 1; continue; }
+    if (d.action[k] === null && d.action[k - 1] === null) warm[k] = 1; // still Warm-up
+    const from = d.position[k - 1], to = d.position[k];
+    if (from !== to) changes.push({ i: k, from, to, forced: d.action[k] === null, reversal: from * to === -1 });
+  }
+  segEnd.push(N - 1);
+  for (const e of segEnd) isLastAction[e - 1] = 1;
+  const segNet = segStart.map((s, j) => netS[segEnd[j]]);
+  return { segStart, segEnd, segNet, changes, warm, isLastAction, netP, grossP, netS, grossS, paidAt };
+}
+
+const DATA = { real: raw };
+let d, info;
+function loadData() { if (!DATA[dataset]) DATA[dataset] = makeBusy(raw); d = DATA[dataset]; info = derive(d); }
+loadData();
+const idxOfTime = new Map(raw.time.map((t, i) => [t, i]));
+const segOf = k => d.segment[k];
+
+// ---------- primitive: bands + vertical lines (same painter as #211's Spans) ----------
+class Spans {
+  constructor() { this.spans = []; this.lines = []; }
+  attached({ chart, requestUpdate }) { this.chart = chart; this.req = requestUpdate; }
+  detached() {}
+  set(spans, lines) { this.spans = spans; this.lines = lines; this.req && this.req(); }
+  updateAllViews() {}
+  paneViews() { const self = this; return [{ zOrder: () => 'bottom', renderer: () => ({ draw() {}, drawBackground(t) { self.paint(t); } }) }]; }
+  paint(target) {
+    const ts = this.chart.timeScale(), vr = ts.getVisibleLogicalRange();
+    if (!vr) return;
+    const lo = Math.floor(vr.from) - 2, hi = Math.ceil(vr.to) + 2;
+    const half = (ts.logicalToCoordinate(1) - ts.logicalToCoordinate(0)) / 2;
+    target.useBitmapCoordinateSpace(({ context: ctx, horizontalPixelRatio: hr, bitmapSize }) => {
+      for (const s of this.spans) {
+        if (s.to < lo || s.from > hi) continue;
+        const a = ts.logicalToCoordinate(s.from) - half, b = ts.logicalToCoordinate(s.to) + half;
+        ctx.fillStyle = s.color; ctx.fillRect(Math.round(a * hr), 0, Math.max(1, Math.round((b - a) * hr)), bitmapSize.height);
+      }
+      for (const l of this.lines) {
+        if (l.at < lo || l.at > hi) continue;
+        const x = Math.round((ts.logicalToCoordinate(l.at) - half) * hr);
+        ctx.strokeStyle = l.color; ctx.lineWidth = (l.width || 1) * hr;
+        ctx.setLineDash(l.dash ? l.dash.map(v => v * hr) : []);
+        ctx.beginPath(); ctx.moveTo(x + .5, 0); ctx.lineTo(x + .5, bitmapSize.height); ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    });
+  }
+}
+// caption drawn on the pane's own canvas (top left), so it cannot drift off its pane
+class Caption {
+  constructor() { this.parts = []; }
+  attached({ requestUpdate }) { this.req = requestUpdate; }
+  detached() {}
+  set(parts) { this.parts = parts; this.req && this.req(); } // parts: [[text, colour, bold]]
+  updateAllViews() {}
+  paneViews() { const self = this; return [{ zOrder: () => 'top', renderer: () => ({ draw(t) { self.paint(t); } }) }]; }
+  paint(target) {
+    target.useMediaCoordinateSpace(({ context: ctx }) => {
+      ctx.textBaseline = 'top';
+      const font = b => `${b ? 600 : 400} 11px system-ui,-apple-system,sans-serif`;
+      let w = 0; for (const [t, , b] of this.parts) { ctx.font = font(b); w += ctx.measureText(t).width; }
+      ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.fillRect(6, 3, w + 10, 16);
+      let x = 11;
+      for (const [t, c, b] of this.parts) { ctx.font = font(b); ctx.fillStyle = c || '#3a414a'; ctx.fillText(t, x, 6); x += ctx.measureText(t).width; }
+    });
+  }
+}
+function bandsAndLines() {
+  const spans = [], lines = [];
+  let i = 0;
+  while (i < N) {
+    const p = d.position[i];
+    if (p === 0) { i++; continue; }
+    let j = i; while (j + 1 < N && d.position[j + 1] === p && segOf(j + 1) === segOf(i)) j++;
+    spans.push({ from: i + 1, to: j + 1, color: BAND[p] }); // earning-Bar anchor
+    i = j + 1;
+  }
+  for (const s of info.segStart.slice(1)) lines.push({ at: s, color: 'rgba(110,120,130,0.6)', dash: [4, 3] });
+  for (const c of info.changes) if (c.reversal) lines.push({ at: c.i + 1, color: c.to > 0 ? COL.long : COL.short, width: 2 });
+  return { spans, lines };
+}
+
+// ---------- chart ----------
+const host = document.getElementById('chart'), legendEl = document.getElementById('legend');
+let chart, price, panes = []; // panes: [{ title, series:[...], fmt(k) }]
+const fmtTime = t => new Date(t * 1000).toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+const pill = (p, extra) => `<span class="pill ${extra || NAME[p]}">${extra === 'forced' ? 'forced flat' : NAME[p]}</span>`;
+const sg = x => (x > 0 ? '+' : '') + x.toFixed(2);
+const cumNet = () => scope === 'segment' ? info.netS : info.netP;
+const cumGross = () => scope === 'segment' ? info.grossS : info.grossP;
+const T = k => d.time[k];
+const pipsFmt = { type: 'custom', formatter: v => v.toFixed(1), minMove: 0.01 };
+
+function lineData(arr) {
+  // with scope=segment the reset to 0 shows as a step at each Segment divider
+  return Array.from({ length: N }, (_, k) => ({ time: T(k), value: arr[k] }));
+}
+
+function addCumSeries(paneIndex, extra = {}) {
+  const net = chart.addSeries(LWC.BaselineSeries, { baseValue: { type: 'price', price: 0 }, lineWidth: 2,
+    topLineColor: COL.long, bottomLineColor: COL.short,
+    topFillColor1: 'rgba(31,157,85,0.18)', topFillColor2: 'rgba(31,157,85,0.02)',
+    bottomFillColor1: 'rgba(214,69,69,0.02)', bottomFillColor2: 'rgba(214,69,69,0.18)',
+    lineType: LWC.LineType.WithSteps, priceLineVisible: false, lastValueVisible: false, priceFormat: pipsFmt, ...extra }, paneIndex);
+  net.setData(lineData(cumNet()));
+  const out = [net];
+  if (gross) {
+    const g = chart.addSeries(LWC.LineSeries, { color: '#5b6470', lineWidth: 1, lineStyle: LWC.LineStyle.Dashed,
+      lineType: LWC.LineType.WithSteps, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false,
+      priceFormat: pipsFmt, ...extra }, paneIndex);
+    g.setData(lineData(cumGross()));
+    out.push(g);
+  }
+  return out;
+}
+const MUTED = '#8a929c';
+const cumFmt = k => [[sg(cumNet()[k]), cumNet()[k] < 0 ? COL.short : COL.long, true], [' net', null],
+  ...(gross ? [[` · ${sg(cumGross()[k])} gross`, null]] : []), [` pips, ${scope === 'segment' ? 'this Segment' : 'test period so far'}`, MUTED]];
+
+function build() {
+  if (chart) chart.remove();
+  chart = LWC.createChart(host, {
+    autoSize: true,
+    layout: { background: { color: '#fff' }, textColor: '#333', panes: { separatorColor: '#cfd5db', enableResize: true } },
+    grid: { vertLines: { visible: false }, horzLines: { color: '#f0f2f4' } },
+    crosshair: { mode: LWC.CrosshairMode.Normal },
+    timeScale: { timeVisible: true, secondsVisible: false, enableConflation: true, minBarSpacing: 0.001, rightOffset: 4 },
+    rightPriceScale: { borderVisible: false },
+    leftPriceScale: { visible: variant === 'D', borderVisible: false },
+  });
+  price = chart.addSeries(LWC.CandlestickSeries, {
+    upColor: '#ffffff', downColor: '#5b6470', borderUpColor: '#5b6470', borderDownColor: '#5b6470',
+    wickUpColor: '#5b6470', wickDownColor: '#5b6470', priceLineVisible: false, lastValueVisible: false,
+    priceFormat: { type: 'price', precision: 5, minMove: 0.00001 },
+  });
+  price.setData(Array.from({ length: N }, (_, k) => {
+    const c = { time: T(k), open: d.open[k], high: d.high[k], low: d.low[k], close: d.close[k] };
+    if (info.warm[k]) Object.assign(c, { color: '#e4e7eb', borderColor: '#c3c9d0', wickColor: '#c3c9d0' });
+    return c;
+  }));
+  const { spans, lines } = bandsAndLines();
+  const sp = new Spans(); price.attachPrimitive(sp); sp.set(spans, lines);
+  LWC.createSeriesMarkers(price, info.changes.filter(c => c.forced)
+    .map(c => ({ time: T(c.i), position: 'aboveBar', shape: 'square', color: COL.forced, text: 'forced flat', size: 0.6 })));
+
+  panes = [];
+  if (variant === 'B') {
+    const s = addCumSeries(1);
+    panes.push({ title: 'Cumulative net pips', series: s, fmt: cumFmt });
+  } else if (variant === 'C') {
+    panes.push({ title: 'Cumulative net pips', series: addCumSeries(1), fmt: cumFmt });
+    const bar = chart.addSeries(LWC.HistogramSeries, { color: 'rgba(120,130,140,0.45)', priceLineVisible: false, lastValueVisible: false, priceFormat: pipsFmt, base: 0 }, 2);
+    bar.setData(Array.from({ length: N }, (_, k) => d.action[k] === null ? { time: T(k) } : { time: T(k), value: d.bar_spread_cost[k] }));
+    const paid = chart.addSeries(LWC.HistogramSeries, { color: COL.forced, priceLineVisible: false, lastValueVisible: false, priceFormat: pipsFmt, base: 0 }, 2);
+    paid.setData(Array.from({ length: N }, (_, k) => info.paidAt[k] ? { time: T(k), value: info.paidAt[k] } : { time: T(k) }));
+    panes.push({ title: 'Spread cost', series: [bar, paid], fmt: k => [
+      ...(info.paidAt[k] ? [[`${info.paidAt[k].toFixed(2)} paid`, COL.forced, true], [' · ', null]] : []),
+      ["Bar's ", null], [d.action[k] === null ? '–' : d.bar_spread_cost[k].toFixed(2), null, true],
+      [" pips (grey: the Bar's, amber: paid, at the earning candle)", MUTED]] });
+    const tip = chart.addSeries(LWC.HistogramSeries, { priceLineVisible: false, lastValueVisible: false, base: 0,
+      priceFormat: { type: 'custom', formatter: v => v.toFixed(0), minMove: 1 } }, 3);
+    tip.setData(Array.from({ length: N }, (_, k) => {
+      if (d.time_in_position[k] === null) return { time: T(k) };
+      const held = k > 0 && segOf(k - 1) === segOf(k) ? d.position[k - 1] : 0;
+      return { time: T(k), value: d.time_in_position[k], color: held > 0 ? 'rgba(31,157,85,0.8)' : held < 0 ? 'rgba(214,69,69,0.8)' : 'rgba(150,158,168,0.55)' };
+    }));
+    panes.push({ title: 'Time in position', series: [tip], fmt: k => d.time_in_position[k] === null ? [['–', MUTED]]
+      : [[String(d.time_in_position[k]), null, true], [' Bars, as observed when deciding', MUTED]] });
+  } else if (variant === 'D') {
+    addCumSeries(0, { priceScaleId: 'left' });
+  }
+  // pane share of the chart height, per pane (h cycles small / medium / large)
+  const share = SHARE[variant] ? SHARE[variant][height] : 0;
+  const ps = chart.panes();
+  if (ps.length > 1) { ps[0].setStretchFactor(1 - share * (ps.length - 1)); ps.slice(1).forEach(p => p.setStretchFactor(share)); }
+  if (bandsInPanes) panes.forEach(p => { const s = new Spans(); p.series[0].attachPrimitive(s); s.set(spans, lines); });
+  else panes.forEach(p => { const s = new Spans(); p.series[0].attachPrimitive(s); s.set([], lines.filter(l => l.dash)); });
+  panes.forEach(p => { p.cap = new Caption(); p.series[0].attachPrimitive(p.cap); });
+  chart.subscribeCrosshairMove(onHover);
+  chart.timeScale().subscribeVisibleLogicalRangeChange(() => { drawBrush(); updateState(); });
+  renderLabels(null); legendEl.innerHTML = legendIdle(); updateState();
+}
+
+function renderLabels(k) {
+  panes.forEach(p => p.cap.set([[p.title, '#1b1f24', true], ...(k === null ? [] : [[' · ', null], ...p.fmt(k)])]));
+}
+
+// ---------- hover: the decided two-line legend (#211); D adds the cumulative to line 2 ----------
+function legendIdle() { return `<div class="row"><b>EUR/USD Mid, test period</b><span>${info.changes.length} Position changes</span><span>net ${sg(info.netP[N - 1])} pips</span></div>`; }
+function legendHtml(k) {
+  const seg = segOf(k), prevSame = k > 0 && segOf(k - 1) === seg;
+  const held = prevSame ? d.position[k - 1] : 0, ch = info.changes.find(c => c.i === k);
+  const act = d.action[k] === null ? (info.warm[k] ? 'Warm-up' : 'last Bar')
+    : `${pill(d.position[k])} R ${sg(d.reward[k])} · cost ${d.cost_charged[k].toFixed(2)} · TiP ${d.time_in_position[k]}`;
+  return `<div class="row"><b>${fmtTime(T(k))}</b><span>Seg ${seg + 1}</span>
+    <span>O ${d.open[k].toFixed(5)} H ${d.high[k].toFixed(5)} L ${d.low[k].toFixed(5)} C ${d.close[k].toFixed(5)}</span></div>
+    <div class="row"><span>held ${pill(held)}</span><span>Action ${act}</span><span>cum ${sg(cumNet()[k])}</span>
+    ${ch ? `<span class="${ch.forced ? 'warn' : ''}">${ch.forced ? 'forced final flatten' : ch.reversal ? 'reversal' : ch.to === 0 ? 'exit' : 'entry'}</span>` : ''}
+    ${info.isLastAction[k] && d.position[k] !== 0 ? '<span class="warn">incl. forced flatten</span>' : ''}</div>`;
+}
+function onHover(p) {
+  if (!p.time || !idxOfTime.has(p.time)) { legendEl.innerHTML = legendIdle(); renderLabels(null); return; }
+  const k = idxOfTime.get(p.time); legendEl.innerHTML = legendHtml(k); renderLabels(k);
+}
+
+// ---------- Segment strip (#212) ----------
+const stripEl = document.getElementById('strip');
+function buildStrip() {
+  stripEl.innerHTML = '';
+  const m = Math.max(...info.segNet.map(Math.abs)) || 1;
+  info.segStart.forEach((s, j) => {
+    const c = document.createElement('div'); c.className = 'cell';
+    c.style.flex = `${info.segEnd[j] - s + 1} 0 0`;
+    const v = info.segNet[j], a = 0.12 + 0.78 * Math.min(1, Math.abs(v) / m);
+    c.style.background = v > 0 ? `rgba(31,157,85,${a})` : v < 0 ? `rgba(214,69,69,${a})` : '#eef0f2';
+    c.title = `S${j + 1} · ${fmtTime(T(s)).slice(0, 10)} · ${sg(v)} pips`;
+    c.onclick = () => jumpSeg(j);
+    stripEl.appendChild(c);
+  });
+  const b = document.createElement('div'); b.className = 'brush'; stripEl.appendChild(b);
+}
+function drawBrush() {
+  const b = stripEl.querySelector('.brush'), r = chart && chart.timeScale().getVisibleLogicalRange();
+  if (!b || !r) return;
+  const f = Math.max(0, r.from) / N, t = Math.min(N, r.to) / N;
+  b.style.left = (f * 100) + '%'; b.style.width = Math.max(0.3, (t - f) * 100) + '%';
+}
+function centreSeg() { const r = chart.timeScale().getVisibleLogicalRange(); const c = Math.round((r.from + r.to) / 2); return segOf(Math.min(N - 1, Math.max(0, c))); }
+function jumpSeg(j) {
+  j = Math.max(0, Math.min(info.segStart.length - 1, j));
+  chart.timeScale().setVisibleLogicalRange({ from: info.segStart[j] - 2, to: info.segEnd[j] + 2 });
+}
+
+// ---------- state + switcher ----------
+function updateState() {
+  if (!chart) return;
+  const hs = chart.panes().map(p => p.getHeight());
+  document.getElementById('state').textContent =
+    `variant=${variant}  scope(c)=${scope}  gross(g)=${gross ? 'on' : 'off'}  bands-in-panes(b)=${bandsInPanes ? 'on' : 'off'}  height(h)=${height}  data(d)=${dataset}` +
+    `   pane heights px: ${hs.join(' / ')} (price${panes.map(p => ' / ' + p.title).join('')})` +
+    `\n${dataset} Agent: ${info.changes.length} changes, net ${sg(info.netP[N - 1])} pips, gross ${sg(info.grossP[N - 1])}, Spread cost paid ${(info.grossP[N - 1] - info.netP[N - 1]).toFixed(2)}` +
+    `   keys: ← → variant · [ ] Segment · f fit · c g b h d toggles · drag pane separators`;
+  const q = new URLSearchParams({ variant, scope, gross: gross ? 1 : 0, bands: bandsInPanes ? 1 : 0, h: height, data: dataset });
+  history.replaceState(null, '', '?' + q);
+  document.getElementById('vlabel').textContent = `${variant} (${VARIANTS[variant]})`;
+  document.getElementById('vsub').textContent = `scope ${scope} · gross ${gross ? 'on' : 'off'} · bands in panes ${bandsInPanes ? 'on' : 'off'} · h ${height} · ${dataset}`;
+}
+function rebuild() { const r = chart && chart.timeScale().getVisibleLogicalRange(); build(); if (r) chart.timeScale().setVisibleLogicalRange(r); }
+function cycle(step) { const ks = Object.keys(VARIANTS); variant = ks[(ks.indexOf(variant) + step + ks.length) % ks.length]; rebuild(); }
+document.getElementById('prev').onclick = () => cycle(-1);
+document.getElementById('next').onclick = () => cycle(1);
+document.getElementById('bPrev').onclick = () => jumpSeg(centreSeg() - 1);
+document.getElementById('bNext').onclick = () => jumpSeg(centreSeg() + 1);
+document.getElementById('bFit').onclick = () => chart.timeScale().fitContent();
+addEventListener('keydown', e => {
+  if (e.target.closest('input,textarea,[contenteditable]')) return;
+  const k = e.key;
+  if (k === 'ArrowLeft') { cycle(-1); e.preventDefault(); }
+  else if (k === 'ArrowRight') { cycle(1); e.preventDefault(); }
+  else if (k === '[') jumpSeg(centreSeg() - 1);
+  else if (k === ']') jumpSeg(centreSeg() + 1);
+  else if (k === 'f') chart.timeScale().fitContent();
+  else if (k === 'c') { scope = scope === 'period' ? 'segment' : 'period'; rebuild(); }
+  else if (k === 'h') { height = HEIGHTS[(HEIGHTS.indexOf(height) + 1) % 3]; rebuild(); }
+  else if (k === 'g') { gross = !gross; rebuild(); }
+  else if (k === 'b') { bandsInPanes = !bandsInPanes; rebuild(); }
+  else if (k === 'd') { dataset = dataset === 'real' ? 'busy' : 'real'; loadData(); buildStrip(); rebuild(); }
+});
+addEventListener('mouseup', () => setTimeout(updateState, 50)); // pane heights after dragging a separator
+buildStrip(); build();
+// scaffolding: open on the first Segment with a Position change, so there is something to react to
+jumpSeg(info.changes.length ? segOf(info.changes[0].i) : 0);
+</script>
+</body>
+</html>
