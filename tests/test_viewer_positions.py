@@ -58,7 +58,7 @@ def position_trace():
                 "reward": reward,
                 "cost_charged": cost,
                 "bar_spread_cost": 0.75,
-                "time_in_position": None if k in (0, 1, 8, 9) else 0,
+                "time_in_position": None if k in (0, 1, 7, 8, 9, 12) else 0,
             }
             for k, (time, segment, action, position, reward, cost) in enumerate(rows)
         ],
@@ -79,8 +79,8 @@ def derived(tmp_path):
 
 
 def test_bands_cover_the_candles_each_position_earned(tmp_path):
-    # row k's Position is shaded on candle k+1; the forced flatten's band runs to
-    # the Segment's last Bar, i.e. up to the next Segment's divider
+    # row k's Position is shaded on candle k+1; the band the final flatten closes
+    # runs to the Segment's last Bar, i.e. up to the next Segment's divider
     assert derived(tmp_path)["bands"] == [
         {"from": 3, "to": 4, "side": "long"},
         {"from": 5, "to": 6, "side": "short"},
@@ -100,9 +100,9 @@ def test_a_direct_reversal_derives_a_divider_in_the_new_direction(tmp_path):
     assert derived(tmp_path)["reversals"] == [{"at": 5, "side": "short"}]
 
 
-def test_only_a_segment_ending_in_a_position_gets_a_forced_flat_point(tmp_path):
+def test_only_a_segment_ending_in_a_position_gets_a_final_flatten_point(tmp_path):
     # Segment 2's last Bar; Segment 0 ends with the Agent's own exit, so no marker
-    assert derived(tmp_path)["forced_flat"] == [12]
+    assert derived(tmp_path)["final_flatten"] == [12]
 
 
 def test_each_position_change_is_tagged_at_the_bar_whose_close_made_it(tmp_path):

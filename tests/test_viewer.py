@@ -41,13 +41,13 @@ def hand_trace():
         row(MON + 2 * M5, 1, 1.1002, "long", 1.0, 0.5, 0),
         row(MON + 3 * M5, 1, 1.1003, "long", 1.0, 1.0, 0),
         row(MON + 4 * M5, 1, 1.1004, "flat", 0.0, -0.75, 1),
-        row(MON + 5 * M5, 1, 1.1005, tip=0),
+        row(MON + 5 * M5, 1, 1.1005),
         # Segment 3: rows 6-10, Warm-up rows 6-7, last row 10
         row(TUE, 3, 1.2000),
         row(TUE + M5, 3, 1.2001),
         row(TUE + 2 * M5, 3, 1.2002, "short", -1.0, -0.5, 0),
         row(TUE + 3 * M5, 3, 1.2003, "short", -1.0, -1.25, 0),
-        row(TUE + 4 * M5, 3, 1.2004, tip=1),
+        row(TUE + 4 * M5, 3, 1.2004),
     ]
     return pa.Table.from_pylist(rows, schema=evaluation.TRACE_SCHEMA)
 
@@ -79,10 +79,10 @@ def test_the_embedded_trace_parses_back_to_the_trace_columns(tmp_path):
 def test_segment_extents_start_at_the_first_warm_up_bar_and_carry_labels(tmp_path):
     path = tmp_path / "viewer.html"
     viewer.write_viewer(hand_trace(), path)
-    # labels number Segments from 1 within the test period, like the strip
-    assert embedded(path, "derived")["segments"] == [
-        {"segment": 1, "from": 0, "to": 5, "label": "S2 · Mon 18 Aug"},
-        {"segment": 3, "from": 6, "to": 10, "label": "S4 · Tue 19 Aug"},
+    # labels carry the trace's 0-based Segment index, as in the Parquet column
+    assert embedded(path, "derived")["segment_extents"] == [
+        {"segment": 1, "from": 0, "to": 5, "label": "S1 · Mon 18 Aug"},
+        {"segment": 3, "from": 6, "to": 10, "label": "S3 · Tue 19 Aug"},
     ]
 
 

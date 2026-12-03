@@ -22,9 +22,12 @@
   header h1 { font-size:13px; margin:0 8px 0 0; font-weight:600; }
   header button { font:inherit; border:1px solid var(--line); background:#f7f8fa; border-radius:6px; padding:2px 9px; cursor:pointer; }
   #chart { flex:1; position:relative; min-height:0; }
+  /* Exactly two lines, never wrapping, and clear of the price scale: the price series'
+     top scaleMargins (LEGEND_PX) keeps the candles below it. */
   #legend { position:absolute; z-index:5; left:10px; top:6px; pointer-events:none; font-size:12px;
-            background:rgba(255,255,255,.85); padding:3px 8px; border-radius:4px; }
-  #legend .row { display:flex; gap:14px; flex-wrap:wrap; }
+            background:rgba(255,255,255,.85); padding:3px 8px; border-radius:4px; max-width:calc(100% - 100px); }
+  #legend .row { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #legend .row > * { margin-right:14px; } #legend .row > :last-child { margin-right:0; }
   #legend .row:empty { display:none; }
   #legend b { font-weight:600; }
   #legend .pill { display:inline-block; padding:0 6px; border-radius:8px; color:#fff; font-size:11px; font-weight:600; }
@@ -194,7 +197,7 @@ price.setData(Array.from({ length: N }, (_, k) => {
 // the last Bar of a Segment the final flatten closed. The Agent's own exit just ends
 // its band: no arrows.
 price.attachPrimitive(new Bands(D.bands, D.reversals));
-LWC.createSeriesMarkers(price, D.forced_flat.map(k =>
+LWC.createSeriesMarkers(price, D.final_flatten.map(k =>
   ({ time: T(k), position: 'aboveBar', shape: 'square', color: COL.forced, text: 'forced flat', size: 0.6 })));
 
 // ==================================================================== panes
@@ -220,7 +223,7 @@ cumNet.setData(points(D.cumulative_net));
 // 2: the Bar's Spread cost in grey at its own Bar; the Spread cost paid in amber at the
 // earning candle
 const barCost = chart.addSeries(LWC.HistogramSeries, { ...quiet, color: 'rgba(120,130,140,0.45)', base: 0, priceFormat: pipsFmt }, 2);
-barCost.setData(points(D.spread_cost));
+barCost.setData(points(D.bar_spread_cost));
 const paidCost = chart.addSeries(LWC.HistogramSeries, { ...quiet, color: COL.forced, base: 0, priceFormat: pipsFmt }, 2);
 paidCost.setData(points(D.spread_cost_paid));
 // 3: Time in position at its own Bar, coloured by the Position held over that candle
@@ -258,7 +261,7 @@ const panes = [
   } },
   { series: barCost, title: 'Spread cost', fmt: k => [
     [orDash(D.spread_cost_paid[k], v => `${v.toFixed(2)} paid`), COL.forced, true],
-    [` · Bar's ${orDash(D.spread_cost[k], v => v.toFixed(2))}`, null],
+    [` · Bar's ${orDash(D.bar_spread_cost[k], v => v.toFixed(2))}`, null],
   ] },
   { series: tip, title: 'Time in position', fmt: k => D.time_in_position[k] === null ? [['–', null]]
     : [[String(D.time_in_position[k]), null, true], [' Bars, as observed when deciding', MUTED]] },
@@ -275,15 +278,27 @@ renderCaptions(undefined);
 // about 13% of the height per pane, price keeps the rest; separators stay draggable
 const PANE_SHARE = 0.13;
 chart.panes().forEach((p, i) => p.setStretchFactor(i === 0 ? 1 - PANE_SHARE * panes.length : PANE_SHARE));
+// The legend sits over the top of the price pane, so the price scale's top margin
+// leaves room for its two lines. Margins are fractions of the pane, so recompute on
+// resize from the price pane's share of the chart (minus the time axis).
+const LEGEND_PX = 52, TIME_AXIS_PX = 28;
+function fitPriceUnderLegend() {
+  const paneHeight = (host.clientHeight - TIME_AXIS_PX) * (1 - PANE_SHARE * panes.length);
+  const top = paneHeight > 0 ? Math.min(0.5, LEGEND_PX / paneHeight) : 0.2;
+  price.priceScale().applyOptions({ scaleMargins: { top, bottom: 0.08 } });
+}
+fitPriceUnderLegend();
+new ResizeObserver(fitPriceUnderLegend).observe(host);
 
 // ========================================================= Segment dividers
 // through every pane; labels only on the price pane
-chart.panes().forEach((p, i) => p.attachPrimitive(new SegmentDividers(D.segments, { labels: i === 0 })));
+chart.panes().forEach((p, i) => p.attachPrimitive(new SegmentDividers(D.segment_extents, { labels: i === 0 })));
 
 // =================================================================== legend
-// Fixed at the top left, so it never covers the candles. Line 1: the Bar under the cursor.
+// Fixed at the top left, one line each, above the price scale's top margin
+// (fitPriceUnderLegend), so it never covers the candles. Line 1: the Bar under the cursor.
 const legend1 = document.getElementById('legend1'), legend2 = document.getElementById('legend2');
-function segmentAt(k) { let lo = 0, hi = D.segments.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (D.segments[m].from <= k) lo = m; else hi = m - 1; } return D.segments[lo]; }
+function segmentAt(k) { let lo = 0, hi = D.segment_extents.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (D.segment_extents[m].from <= k) lo = m; else hi = m - 1; } return D.segment_extents[lo]; }
 function legendLine1(k) {
   return `<b>${fmtTime(T(k))}</b><span>${segmentAt(k).label}</span>` +
     `<span>O ${d.open[k].toFixed(5)} H ${d.high[k].toFixed(5)} L ${d.low[k].toFixed(5)} C ${d.close[k].toFixed(5)}</span>`;
@@ -298,8 +313,10 @@ function legendLine2(k) {
     : `<span>Action ${pill(d.position[k])} R ${sg(d.reward[k])}</span>`;
   const kind = changeAt.get(k);
   return `<span>held ${pill(D.held[k])}</span>${action}` +
-    `<span>Spread cost paid ${d.cost_charged[k].toFixed(2)}</span>` +
-    `<span>Time in position ${d.time_in_position[k]}</span>` +
+    // this row's cost, paid at this Bar's close (the Spread cost pane draws it at the
+    // earning candle, one to the right)
+    `<span>Spread cost paid at close ${d.cost_charged[k].toFixed(2)}</span>` +
+    `<span>Time in position ${orDash(d.time_in_position[k], String)}</span>` +
     `<span>cum net ${sg(D.cumulative_net[k])} pips</span>` +
     (kind ? `<span class="${kind === 'forced final flatten' ? 'warn' : ''}"><b>${kind}</b></span>` : '') +
     (flattenIncluded.has(k) ? '<span class="warn">R and cost include the final flatten</span>' : '');
@@ -319,15 +336,15 @@ legend1.innerHTML = legendIdle();
 
 // =============================================================== navigation
 function showSegment(j) {
-  const s = D.segments[Math.max(0, Math.min(D.segments.length - 1, j))];
+  const s = D.segment_extents[Math.max(0, Math.min(D.segment_extents.length - 1, j))];
   chart.timeScale().setVisibleLogicalRange({ from: s.from - 2, to: s.to + 2 });
 }
-// the index (into D.segments) of the Segment under the viewport centre
+// the index (into D.segment_extents) of the Segment under the viewport centre
 function currentSegment() {
   const r = chart.timeScale().getVisibleLogicalRange();
   if (!r) return 0;
   const k = Math.max(0, Math.min(N - 1, Math.round((r.from + r.to) / 2)));
-  return D.segments.indexOf(segmentAt(k));
+  return D.segment_extents.indexOf(segmentAt(k));
 }
 const step = by => showSegment(currentSegment() + by);
 document.getElementById('prev').onclick = () => step(-1);
@@ -340,7 +357,7 @@ document.addEventListener('keydown', e => {
 });
 
 // ============================================================ Segment strip
-// D.strip[j] is D.segments[j]'s cell: width by its Bars (Warm-up included, as on the
+// D.strip[j] is D.segment_extents[j]'s cell: width by its Bars (Warm-up included, as on the
 // chart), green for positive net pips and red for negative, opacity by intensity.
 const strip = document.getElementById('strip');
 D.strip.forEach((c, j) => {
@@ -349,8 +366,8 @@ D.strip.forEach((c, j) => {
   cell.style.flex = `${c.bars} 0 0`;
   const a = (0.12 + 0.78 * c.intensity).toFixed(3);
   cell.style.background = c.net_pips > 0 ? `rgba(31,157,85,${a})` : c.net_pips < 0 ? `rgba(214,69,69,${a})` : '#eef0f2';
-  cell.title = `${D.segments[j].label} · ${c.bars} Bars · net ${sg(c.net_pips)} pips`;
-  if (j % 4 === 0) { const sp = document.createElement('span'); sp.textContent = D.segments[j].label.split(' ')[0]; cell.append(sp); }
+  cell.title = `${D.segment_extents[j].label} · ${c.bars} Bars · net ${sg(c.net_pips)} pips`;
+  if (j % 4 === 0) { const sp = document.createElement('span'); sp.textContent = D.segment_extents[j].label.split(' ')[0]; cell.append(sp); }
   cell.onclick = () => showSegment(j);
   strip.append(cell);
 });
