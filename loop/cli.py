@@ -11,6 +11,7 @@ from loop.orchestration import (
     Limits,
     PreflightError,
     ScoringError,
+    StopReason,
     run,
 )
 from loop.real_world import RealWorld
@@ -78,6 +79,13 @@ def main(argv: Sequence[str] | None = None, world: World | None = None) -> int:
     except (PreflightError, ScoringError) as e:
         print(f"loop: {e}", file=sys.stderr)
         return 2
-    stop = result.stop.value if result.stop else "no stop rule applied"
-    print(f"run {result.run_id} stopped: {stop} ({result.branch})", file=sys.stderr)
+    verdict = (
+        ""
+        if result.stop is StopReason.SUCCESS
+        else "; not achievable under current scope"
+    )
+    print(
+        f"run {result.run_id} stopped: {result.stop.value}{verdict} ({result.branch})",
+        file=sys.stderr,
+    )
     return 0

@@ -7,7 +7,8 @@ from loop_world import PASSING, RUN_ID, SEEDS, FakeWorld, Seed, git, make_repo
 
 from loop import Limits, PreflightError, StopReason, run
 
-LIMITS = Limits(max_iterations=30, max_rejections=5, seeds=SEEDS, jobs=5)
+# No iterations: these tests stop right after the baseline.
+LIMITS = Limits(max_iterations=0, max_rejections=5, seeds=SEEDS, jobs=5)
 BRANCH = f"loop/{RUN_ID}"
 
 
@@ -42,7 +43,7 @@ LOSING = {seed: Seed(net) for seed, net in zip(SEEDS, LOSING_NETS, strict=True)}
 def test_a_failing_baseline_leaves_record_0_committed_and_pushed_on_the_branch(repo):
     main = git(repo, "rev-parse", "main")
     result = run(FakeWorld(scores={0: LOSING}), LIMITS, repo=repo)
-    assert result.stop is None
+    assert result.stop is StopReason.ITERATION_CAP
     assert result.branch == BRANCH
     assert git(repo, "rev-parse", f"{BRANCH}^") == main
     assert git(repo, "show", "--name-only", "--format=", BRANCH).splitlines() == [
@@ -150,19 +151,34 @@ def test_ledger_md_has_the_header_the_index_line_and_the_per_seed_block(repo):
 
 
 @pytest.mark.parametrize(
-    ("dirty", "gh", "claude", "message"),
+    ("dirty", "gh", "claude", "deny", "message"),
     [
-        (True, True, True, "not clean"),
-        (False, False, True, "gh is not authenticated"),
-        (False, True, False, "claude is not on PATH"),
+        (True, True, True, True, "not clean"),
+        (False, False, True, True, "gh is not authenticated"),
+        (False, True, False, True, "claude is not on PATH"),
+        (False, True, True, False, "a narrow deny rule did not override"),
     ],
 )
-def test_preflight_fails_fast_and_changes_nothing(repo, dirty, gh, claude, message):
+def test_preflight_fails_fast_and_changes_nothing(
+    repo, dirty, gh, claude, deny, message
+):
     if dirty:
         (repo / "README.md").write_text("edited\n")
-    world = FakeWorld(scores={0: PASSING}, gh_ok=gh, claude_ok=claude)
+    world = FakeWorld(scores={0: PASSING}, gh_ok=gh, claude_ok=claude, deny_wins=deny)
     with pytest.raises(PreflightError, match=message):
         run(world, LIMITS, repo=repo)
     assert world.scored == []
     assert git(repo, "branch", "--list", "loop/*") == ""
     assert not (repo / ".claude").exists()
+
+
+def test_the_preflight_probe_puts_a_narrow_deny_under_a_broad_allow(repo):
+    world = FakeWorld(scores={0: PASSING})
+    run(world, LIMITS, repo=repo)
+    [(cwd, probe)] = world.sessions
+    assert cwd == repo.resolve()
+    assert probe.name == "probe"
+    assert probe.allow == ("Bash(echo *)",)
+    assert probe.deny == ("Bash(echo loop-deny-probe *)",)
+    assert "echo loop-deny-probe" in probe.prompt
+    assert probe.model == "claude-opus-5-5"
