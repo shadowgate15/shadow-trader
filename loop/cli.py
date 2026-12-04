@@ -54,14 +54,24 @@ def build_parser() -> argparse.ArgumentParser:
         default=JOBS,
         help=f"seeds trained at once (default: {JOBS})",
     )
+    parser.add_argument(
+        "--resume",
+        metavar="RUN_ID",
+        help="continue the interrupted run RUN_ID from its last Ledger record",
+    )
     return parser
 
 
-def limits(argv: Sequence[str] | None = None) -> Limits:
+def _args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = build_parser()
     args = parser.parse_args(argv)
     if len(args.seeds) < 2:
         parser.error("--seeds needs at least two seeds to measure seed noise")
+    return args
+
+
+def limits(argv: Sequence[str] | None = None) -> Limits:
+    args = _args(argv)
     return Limits(
         max_iterations=args.max_iterations,
         max_rejections=args.max_rejections,
@@ -75,7 +85,8 @@ def main(argv: Sequence[str] | None = None, world: World | None = None) -> int:
     lim = limits(argv)
     repo = Path.cwd()
     try:
-        result = run(world or RealWorld(repo), lim, repo=repo)
+        resume_id = _args(argv).resume
+        result = run(world or RealWorld(repo), lim, repo=repo, resume_id=resume_id)
     except (PreflightError, ScoringError) as e:
         print(f"loop: {e}", file=sys.stderr)
         return 2
