@@ -35,3 +35,11 @@ def test_a_successful_baseline_exits_0_and_says_so(tmp_path, monkeypatch, capsys
     monkeypatch.chdir(make_repo(tmp_path, monkeypatch))
     assert cli.main([], FakeWorld(scores={0: PASSING})) == 0
     assert f"run {RUN_ID} stopped: success" in capsys.readouterr().err
+
+
+def test_resume_takes_a_run_id_and_fails_on_an_unknown_one(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.chdir(make_repo(tmp_path, monkeypatch))
+    assert cli.main(["--resume", "20990101-000000"], FakeWorld(scores={})) == 2
+    assert "cannot resume run 20990101-000000" in capsys.readouterr().err

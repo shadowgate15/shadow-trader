@@ -165,6 +165,24 @@ class RealWorld:
         r = json.loads(done.stdout)
         return Issue(r["number"], r["url"], r["title"], r["body"])
 
+    def open_issues(self, title_prefix: str) -> list[Issue]:
+        done = subprocess.run(
+            [
+                *("gh", "issue", "list", "--state", "open"),
+                *("--search", f'"{title_prefix}" in:title'),
+                *("--json", ISSUE_FIELDS, "--limit", "100"),
+            ],
+            cwd=self.repo,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return [
+            Issue(r["number"], r["url"], r["title"], r["body"])
+            for r in json.loads(done.stdout)
+            if r["title"].startswith(title_prefix)
+        ]
+
     def close_issue(self, number: int, comment: str, label: str) -> None:
         for argv in (
             [

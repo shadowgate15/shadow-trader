@@ -183,3 +183,18 @@ def test_close_issue_labels_then_closes_with_the_comment(fake, tmp_path):
     assert label[:3] == ["label", "create", "loop-iteration"] and "--force" in label
     assert edit == ["issue", "edit", "7", "--add-label", "loop-iteration"]
     assert close == ["issue", "close", "7", "--comment", "verdict"]
+
+
+def test_open_issues_lists_open_issues_whose_title_has_the_prefix(fake, tmp_path):
+    found = [
+        {"number": 9, "url": "u9", "title": "Iteration 2: widen", "body": "b"},
+        {"number": 8, "url": "u8", "title": "Fix Iteration 2: no", "body": "b"},
+        {"number": 7, "url": "u7", "title": "Iteration 21: deepen", "body": "b"},
+    ]
+    fake.respond("gh", json.dumps(found))
+    issues = RealWorld(tmp_path).open_issues("Iteration 2:")
+    assert issues == [Issue(9, "u9", "Iteration 2: widen", "b")]
+    [call] = fake.calls("gh")
+    assert call["argv"][:4] == ["issue", "list", "--state", "open"]
+    assert values(call["argv"], "--json") == ["number,url,title,body"]
+    assert values(call["argv"], "--search") == ['"Iteration 2:" in:title']

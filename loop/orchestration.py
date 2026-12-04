@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 
-from loop import git, ledger, proposal, sessions
+from loop import git, ledger, proposal, resume, sessions
 from loop.judge import PROFITABLE, SAFE, SeedResult, aggregate, criteria, read_seed
 from loop.sessions import SessionResult
 from loop.world import World
@@ -404,18 +404,40 @@ def _prune(run: _Run, records: list[dict]) -> None:
             path.unlink()
 
 
-def run(world: World, limits: Limits, repo: Path | None = None) -> RunResult:
-    """Run the loop from the clean ``main`` checkout at ``repo`` (default: here)."""
+def _resume(world: World, this: _Run) -> list[dict]:
+    """The records already on the run's branch, after discarding any abandoned
+    attempt at the next iteration (see :mod:`loop.resume`)."""
+    _say(f"resuming run {this.run_id}: branch {this.branch} at {this.worktree}")
+    try:
+        return resume.restart(
+            world, this.repo, this.worktree, this.branch, this.iter_dir
+        )
+    except resume.ResumeError as e:
+        raise PreflightError(f"cannot resume run {this.run_id}: {e}") from e
+
+
+def run(
+    world: World,
+    limits: Limits,
+    repo: Path | None = None,
+    resume_id: str | None = None,
+) -> RunResult:
+    """Run the loop from the clean ``main`` checkout at ``repo`` (default: here),
+    or pick up the interrupted run ``resume_id``."""
     repo = (repo or Path.cwd()).resolve()
     preflight(world, repo)
-    this = _Run(repo, _run_id(world.now()))
-    commit = git.rev(repo, MAIN)
-    _say(f"run {this.run_id}: branch {this.branch} at {this.worktree}")
-    git.add_worktree(repo, this.worktree, this.branch, commit)
-    _record(this, _baseline(world, this, limits, commit))
-    records = ledger.read(this.worktree)
-    _prune(this, records)
-    # #258: --resume joins here with the records already on the branch.
+    if resume_id is None:
+        this = _Run(repo, _run_id(world.now()))
+        _say(f"run {this.run_id}: branch {this.branch} at {this.worktree}")
+        git.add_worktree(repo, this.worktree, this.branch, git.rev(repo, MAIN))
+        records = []
+    else:
+        this = _Run(repo, resume_id)
+        records = _resume(world, this)
+    if not records:
+        _record(this, _baseline(world, this, limits, git.rev(this.worktree)))
+        records = ledger.read(this.worktree)
+        _prune(this, records)
     while (stop := stop_reason(records, limits)) is None:
         record = _Iteration(world, this, limits, records).run()
         _say(f"iteration {record['n']}: {record['outcome']} ({record['reason']})")
