@@ -72,6 +72,10 @@ _Avoid_: Snapshot, save point
 A simple policy the Agent must beat on the test period under the same Spread cost. There are two: buy-and-hold, which holds a long Position through each Segment and is flat over weekends; and random, which makes Actions at random while matching the Agent's own trading frequency, so the comparison is about timing rather than how often each trades.
 _Avoid_: Benchmark
 
+**Configuration**:
+Everything that determines how an Agent is trained and which Checkpoint is selected, except the seed. Judged on test over several seeds, never on a single run: the seed varies between runs of one Configuration and is never part of it.
+_Avoid_: Setup, settings, variant
+
 **Profitable**:
 An Agent configuration whose test net return, averaged over several seeds, is above zero and above buy-and-hold by more than the noise between seeds, with a positive Sharpe, and which is net positive on nearly every seed. Never judged on a single run.
 _Avoid_: Winning, working, good
