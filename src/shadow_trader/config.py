@@ -1,6 +1,7 @@
 """Every value a run depends on, pinned explicitly in one flat module.
 
-No CLI flag overrides any of these: a run's parameters have a single source.
+No CLI flag overrides any configuration value. Flags name a run (its seed and
+where it writes), never how the Agent is trained.
 The 1e4 observation scaling is a stated constant elsewhere, not a key here.
 """
 
@@ -50,6 +51,9 @@ CHECKPOINT_EVERY_ROLLOUTS = 25
 SEED = 42
 N_BASELINE_DRAWS = 20
 DEVICE = "cpu"  # pinned, never automatic selection
+# Torch threads in every train and evaluate run, so parallel seeds never contend
+# for cores. Not a flag: the thread count never changes results.
+TORCH_THREADS = 1
 
 # PPO block, written out verbatim (SB3 2.9). SDE parameters are omitted: they
 # do not apply to a Discrete action space.

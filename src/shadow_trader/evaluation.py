@@ -50,8 +50,9 @@ Verdict. See :func:`verdict`: strictly greater on net return and Sharpe against
 both Baselines, plus at least one Position change.
 """
 
+import json
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 
@@ -452,19 +453,44 @@ def _measure_lines(s: Score) -> list[tuple[str, str]]:
     ]
 
 
+def _score_fields(
+    m: Metrics, position_changes: int, gross: float, cost: float
+) -> dict[str, float | int]:
+    """One policy's scores as ``results.json`` holds them."""
+    return {
+        **asdict(m),
+        "position_changes": position_changes,
+        "gross_pips": gross,
+        "spread_cost_pips": cost,
+    }
+
+
+def write_results(results: dict, path: Path) -> None:
+    """Write one evaluate run's scores to ``path`` as JSON (see :func:`run`)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(results, indent=2, allow_nan=False) + "\n")
+
+
 def _say(text: str = "") -> None:
     print(text, flush=True)
 
 
-def run() -> None:
+def run(seed: int = config.SEED, out: Path | None = None) -> None:
+    """Score the Agent in ``out`` on the test Period and write its outputs there.
+
+    ``seed`` names the run (the Agent's training seed) in ``results.json``; the
+    random Baseline is always seeded with ``config.SEED``.
+    """
+    training.pin_threads()
     _say("loading Bars and the trained Agent")
     market = training.load_market()
-    best_path = training.best_model_path()
-    if best_path.exists():
+    best_path = training.best_model_path(out)
+    checkpoint = "best" if best_path.exists() else "final"
+    if checkpoint == "best":
         model = PPO.load(best_path, device=config.DEVICE)
         _say(f"checkpoint: best @ {model.num_timesteps:,} steps ({best_path.name})")
     else:
-        model = PPO.load(training.model_path(), device=config.DEVICE)
+        model = PPO.load(training.model_path(out), device=config.DEVICE)
         _say(
             f"checkpoint: final @ {model.num_timesteps:,} steps "
             f"({best_path.name} not found: no checkpoint had a Position change)"
@@ -478,8 +504,8 @@ def run() -> None:
     _say("scoring the Agent on the test Period")
     agent = score(env, policy, times=market.times)
     if agent.trace is not None:
-        write_trace(agent.trace, training.test_trace_path())
-        html = training.test_viewer_path()
+        write_trace(agent.trace, training.test_trace_path(out))
+        html = training.test_viewer_path(out)
         try:
             viewer.write_viewer(agent.trace, html)
             _say(f"saved the test-period viewer to {html} (open it in a browser)")
@@ -538,15 +564,31 @@ def run() -> None:
         f"Agent beats {beat_net:.0%} of draws on net return, "
         f"{beat_sharpe:.0%} on Sharpe"
     )
-    _say()
-    _say(
-        verdict(
-            agent_net=am.net_pips,
-            agent_sharpe=am.sharpe,
-            hold_net=hm.net_pips,
-            hold_sharpe=hm.sharpe,
-            random_net=rand.net_pips,
-            random_sharpe=rand.sharpe,
-            agent_changes=changes,
-        ).render()
+    v = verdict(
+        agent_net=am.net_pips,
+        agent_sharpe=am.sharpe,
+        hold_net=hm.net_pips,
+        hold_sharpe=hm.sharpe,
+        random_net=rand.net_pips,
+        random_sharpe=rand.sharpe,
+        agent_changes=changes,
     )
+    _say()
+    _say(v.render())
+    results = {
+        "seed": seed,
+        "checkpoint": {"kind": checkpoint, "timesteps": int(model.num_timesteps)},
+        "agent": _score_fields(am, changes, agent.gross_pips, agent.cost_pips),
+        "behaviour": asdict(agent.behaviour),
+        "buy_and_hold": _score_fields(
+            hm, sum(hold.position_changes), hold.gross_pips, hold.cost_pips
+        ),
+        "random_baseline": {
+            "seed": config.SEED,
+            "draws": len(draws),
+            "mean": _score_fields(rand, changes, rand_gross, rand_cost),
+            "beat_fraction": {"net": beat_net, "sharpe": beat_sharpe},
+        },
+        "verdict": {"passed": v.passed, "reasons": list(v.reasons)},
+    }
+    write_results(results, training.results_path(out))
