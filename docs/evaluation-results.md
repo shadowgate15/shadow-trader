@@ -1,6 +1,6 @@
 # Evaluation results by commit
 
-A running log of `evaluate` output, one entry per commit, newest first. Terms are defined in [GLOSSARY.md](../GLOSSARY.md); read [limitations.md](limitations.md) before interpreting any number (one seed, one configuration, so a difference between rows is a single sample, not a finding).
+A running log of `evaluate` output, one entry per commit, newest first. Terms are defined in [GLOSSARY.md](../GLOSSARY.md); read [limitations.md](limitations.md) before interpreting any number (single-seed rows are one sample, not a finding).
 
 Every run is on the same pinned History and Split, with `SEED = 42`, `TOTAL_TIMESTEPS = 1_000_000` and the same 93,080 rewarded test Bars over 68 Segments.
 
@@ -25,7 +25,11 @@ Buy-and-hold is listed once per regime, since its cost differs between regimes. 
 2. Copy the `evaluate` table and the selected Checkpoint (from `data/model/learning_curve.csv`, the row with `selected` true) into a new row and a new section. Add the row under its regime in the Summary.
 3. Record provenance: how the model was produced (fresh retrain or reused), the cost rule (for example fixed 1.0 pip, or `max(close Spread, 1.0 pip)`), and whether the Agent observes the Spread scalar.
 4. The first entry of the Spread cost regime must also note the accepted confound: the cost rule and the Spread view changed together, with no ablation, so its result cannot be attributed to either alone.
-5. Evaluate the test period once per commit; never use it to choose a configuration.
+5. Test judges a configuration; it never reaches training or Checkpoint selection.
+
+## 5-seed loop
+
+One entry per merged evaluate-change loop run, for its final incumbent, taken from the run's final report and reviewed by hand. Entries report 5-seed mean ± SE, state their own cost rule and Observation size, and are not comparable with single-seed rows. Read limitation 12 first.
 
 ## Summary
 
