@@ -37,7 +37,9 @@ class World(Protocol):
 
         Checks are named by the reason code their failure rejects with:
         ``tests`` (pytest), ``ruff`` (``ruff check`` and ``ruff format
-        --check``) and ``ty`` (``ty check``). Output goes to ``log``.
+        --check``) and ``ty`` (``ty check``); ``frozen`` (pytest on
+        ``tests/frozen``) rejects with ``frozen_snapshot``. Output goes to
+        ``log``.
         """
         ...
 
@@ -49,10 +51,13 @@ class World(Protocol):
         """Label issue ``number`` and close it with ``comment``."""
         ...
 
-    def score_seed(self, worktree: Path, seed: int, out: Path) -> bool:
+    def score_seed(
+        self, worktree: Path, seed: int, out: Path, deadline: datetime | None = None
+    ) -> bool:
         """Train and evaluate ``worktree``'s code with ``--seed seed --out out``.
 
         Leaves ``results.json`` and ``learning_curve.csv`` under ``out``.
-        Returns whether both commands succeeded. May run on several threads.
+        Returns whether both commands succeeded; any still running at
+        ``deadline`` is stopped and fails. May run on several threads.
         """
         ...

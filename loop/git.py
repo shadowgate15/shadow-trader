@@ -48,6 +48,13 @@ def commits_since(worktree: Path, base: str) -> list[str]:
     return out.splitlines()
 
 
+def touched_paths(worktree: Path, base: str) -> list[str]:
+    """Every path a commit on ``HEAD`` after ``base`` added, changed, deleted or
+    renamed (both names), sorted."""
+    log = ("log", "--no-renames", "--name-only", "--format=", f"{base}..HEAD")
+    return sorted({line for line in git(worktree, *log).splitlines() if line})
+
+
 def set_ref(repo: Path, ref: str, commit: str) -> None:
     """Point ``ref`` (e.g. ``refs/loop/<run-id>/iter-3``) at ``commit``."""
     git(repo, "update-ref", ref, commit)

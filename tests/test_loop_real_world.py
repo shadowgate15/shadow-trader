@@ -3,6 +3,8 @@ executables on PATH that record how they were called (no real session runs)."""
 
 import json
 import sys
+import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -147,6 +149,7 @@ def test_permission_denials_come_back_for_the_probe(fake, tmp_path):
         ("tests", [["pytest", "-q"]]),
         ("ruff", [["ruff", "check"], ["ruff", "format", "--check"]]),
         ("ty", [["ty", "check"]]),
+        ("frozen", [["pytest", "-q", "tests/frozen"]]),
     ],
 )
 def test_each_check_runs_its_tools_in_the_worktree(fake, tmp_path, check, commands):
@@ -183,3 +186,21 @@ def test_close_issue_labels_then_closes_with_the_comment(fake, tmp_path):
     assert label[:3] == ["label", "create", "loop-iteration"] and "--force" in label
     assert edit == ["issue", "edit", "7", "--add-label", "loop-iteration"]
     assert close == ["issue", "close", "7", "--comment", "verdict"]
+
+
+def test_scoring_runs_train_then_evaluate_with_the_seed_and_out(fake, tmp_path):
+    out = tmp_path / "iter-001" / "seed-43"
+    assert RealWorld(tmp_path).score_seed(tmp_path / "wt", 43, out)
+    _, train, evaluate = (c["argv"] for c in fake.calls("uv"))
+    flags = ["--seed", "43", "--out", str(out)]
+    assert train[-6:] == ["shadow-trader", "train", *flags]
+    assert evaluate[-6:] == ["shadow-trader", "evaluate", *flags]
+
+
+def test_scoring_still_running_at_the_deadline_is_stopped_and_fails(fake, tmp_path):
+    fake.sleep("uv", 30)
+    deadline = datetime.now(UTC) + timedelta(seconds=0.5)
+    started = time.monotonic()
+    out = tmp_path / "seed-42"
+    assert not RealWorld(tmp_path).score_seed(tmp_path, 42, out, deadline)
+    assert time.monotonic() - started < 10

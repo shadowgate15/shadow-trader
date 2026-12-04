@@ -1,6 +1,7 @@
 """The real :class:`~loop.world.World`: ``gh``, ``claude`` and ``uv`` subprocesses."""
 
 import json
+import os
 import shutil
 import signal
 import subprocess
@@ -28,6 +29,7 @@ CHECK_COMMANDS = {
     "tests": (("pytest", "-q"),),
     "ruff": (("ruff", "check"), ("ruff", "format", "--check")),
     "ty": (("ty", "check"),),
+    "frozen": (("pytest", "-q", "tests/frozen"),),
 }
 ISSUE_FIELDS = "number,url,title,body"
 LABEL_COLOR = "BFD4F2"
@@ -117,19 +119,26 @@ class RealWorld:
             session.log.with_suffix(".stderr.log").write_text(stderr or "")
         return result
 
-    def _sync(self, worktree: Path) -> subprocess.CompletedProcess | None:
+    def _sync(
+        self, worktree: Path, deadline: datetime | None = None
+    ) -> subprocess.CompletedProcess | None:
         """Build the worktree's environment once, before parallel runs share it.
 
         Returns the failed sync, or None once the environment is built.
         """
         with self._sync_lock:
             if worktree not in self._synced:
-                done = subprocess.run(
-                    ["uv", "sync", "--frozen", "--project", str(worktree)],
-                    cwd=self.repo,
-                    capture_output=True,
-                    text=True,
-                )
+                argv = ["uv", "sync", "--frozen", "--project", str(worktree)]
+                try:
+                    done = subprocess.run(
+                        argv,
+                        cwd=self.repo,
+                        capture_output=True,
+                        text=True,
+                        timeout=_remaining(deadline),
+                    )
+                except subprocess.TimeoutExpired:
+                    return subprocess.CompletedProcess(argv, -1, "", "timed out\n")
                 if done.returncode != 0:
                     return done
                 self._synced.add(worktree)
@@ -177,15 +186,17 @@ class RealWorld:
         ):
             subprocess.run(argv, cwd=self.repo, check=True, capture_output=True)
 
-    def score_seed(self, worktree: Path, seed: int, out: Path) -> bool:
+    def score_seed(
+        self, worktree: Path, seed: int, out: Path, deadline: datetime | None = None
+    ) -> bool:
         out.mkdir(parents=True, exist_ok=True)
-        failed = self._sync(worktree)
+        failed = self._sync(worktree, deadline)
         if failed is not None:
             (out / "sync.log").write_text(failed.stdout + failed.stderr)
             return False
         for command in ("train", "evaluate"):
             with (out / f"{command}.log").open("w") as log:
-                done = subprocess.run(
+                proc = subprocess.Popen(
                     [
                         *("uv", "run", "--frozen", "--project", str(worktree)),
                         *("shadow-trader", command),
@@ -194,10 +205,25 @@ class RealWorld:
                     cwd=self.repo,
                     stdout=log,
                     stderr=subprocess.STDOUT,
+                    start_new_session=True,  # so a timeout stops its children too
                 )
-            if done.returncode != 0:
+                try:
+                    code = proc.wait(timeout=_remaining(deadline))
+                except subprocess.TimeoutExpired:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                    proc.wait()
+                    log.write(f"\nstopped: past the scoring deadline {deadline}\n")
+                    return False
+            if code != 0:
                 return False
         return True
+
+
+def _remaining(deadline: datetime | None) -> float | None:
+    """Seconds until ``deadline`` (at least 0), or None for no deadline."""
+    if deadline is None:
+        return None
+    return max(0.0, (deadline - datetime.now(UTC)).total_seconds())
 
 
 def _cost(stdout: str | None) -> tuple[float, int]:
