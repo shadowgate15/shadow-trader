@@ -636,3 +636,36 @@ def test_time_in_position_is_uncapped_and_unscaled():
     for _ in range(600):
         obs, *_ = env.step(2)
     assert obs[2] == np.float32(599.0)
+
+
+def test_public_time_in_position_is_zero_after_episode_and_segment_resets():
+    env = env_for(count=1300, segs=((LEAD, 1300),))
+    for options in (None, {"segment": 0}):
+        env.reset(seed=1, options=options)
+        assert env.time_in_position == 0
+        env.step(2)
+        env.step(2)
+        assert env.time_in_position == 1
+        env.reset(options=options)
+        assert env.time_in_position == 0
+
+
+def test_public_time_in_position_counts_bars_held_and_resets_on_any_change():
+    env = env_for()
+    env.reset(options={"segment": 0})
+    seen = []
+    # flat x3, flat->long, long, long->short (reversal), short, short->flat
+    for action in (1, 1, 1, 2, 2, 0, 0, 1):
+        obs, *_ = env.step(action)
+        seen.append(env.time_in_position)
+        assert env.time_in_position == obs[2]  # the slot is still the raw count
+    assert seen == [1, 2, 3, 0, 1, 0, 1, 0]
+
+
+def test_public_time_in_position_is_uncapped():
+    env = env_for(count=LEAD + 1000, segs=((LEAD, LEAD + 1000),))
+    env.reset(options={"segment": 0})
+    for _ in range(601):
+        env.step(2)
+    assert env.time_in_position == 600
+    assert isinstance(env.time_in_position, int)

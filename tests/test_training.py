@@ -139,6 +139,9 @@ COLUMNS = [
     "bars",
     "segments",
     "position_changes",
+    "segments_after_day_one",
+    "share_after_day_one",
+    "median_hold_bars",
     "selected",
 ]
 
@@ -158,6 +161,7 @@ def test_cli_train_writes_the_learning_curve_and_prints_a_line_per_checkpoint(
         assert reader.fieldnames == COLUMNS
         rows = list(reader)
     assert [r["timestep"] for r in rows] == ["128", "256", "320"]
+    assert all(r["segments_after_day_one"].isdigit() for r in rows)
     assert sum(r["selected"] == "True" for r in rows) <= 1
     lines = [ln for ln in out.splitlines() if ln.startswith("checkpoint ")]
     assert len(lines) == 3
@@ -193,9 +197,12 @@ def fake_scores(monkeypatch, plan):
     it = iter(plan)
 
     def score(env, policy):
-        net, changes = next(it)
+        net, changes, *measures = next(it)
         return evaluation.Score(
-            evaluation.Metrics(net, 0.0, 0.0, 0.0, 0.0, 10, 1), (changes,)
+            evaluation.Metrics(net, 0.0, 0.0, 0.0, 0.0, 10, 1),
+            (changes,),
+            0.0,
+            *measures,
         )
 
     monkeypatch.setattr(evaluation, "score", score)
@@ -226,6 +233,23 @@ def test_cli_train_saves_the_best_checkpoint_and_marks_it(
     assert lines[2].endswith(" *")
     assert "selected checkpoint @ 320" in out
     assert str(best) in out and str(training.model_path()) in out
+
+
+def test_cli_train_writes_the_behavioural_measures_for_every_checkpoint(
+    stored_bars, monkeypatch, capsys
+):
+    fake_scores(
+        monkeypatch,
+        [(5.0, 3, 2, 0.25, 7.5), (50.0, 0, 0, None, None), (9.0, 4, 0, 0.0, None)],
+    )
+    _, rows = run_train(monkeypatch, capsys)
+    measures = [
+        (r["segments_after_day_one"], r["share_after_day_one"], r["median_hold_bars"])
+        for r in rows
+    ]
+    assert measures == [("2", "0.25", "7.5"), ("0", "", ""), ("0", "0.0", "")]
+    # selection is unchanged: net validation pips among trading Checkpoints
+    assert [r["selected"] for r in rows] == ["False", "False", "True"]
 
 
 def test_a_never_trading_checkpoint_cannot_be_selected(

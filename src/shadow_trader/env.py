@@ -298,6 +298,12 @@ class TradingEnv(gym.Env):
         self._time_in_position = 0
         return self._observation(), {"bar": self._bar}
 
+    @property
+    def time_in_position(self) -> int:
+        """The raw Time in position at the current decision Bar: Bars since the
+        last Position change, uncapped. What the Agent observes may differ."""
+        return self._time_in_position
+
     def flatten_cost(self) -> float:
         """Pips to close the current Position at the current Bar's Spread cost."""
         return float(self.cost_pips[self._bar] / 2 * abs(self._position))

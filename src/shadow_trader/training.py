@@ -87,6 +87,10 @@ class Checkpoint:
     metrics: Any  # evaluation.Metrics
     position_changes: int
     selected: bool = False
+    # Behavioural measures (a), (b), (c) of the validation Score; None is empty.
+    segments_after_day_one: int = 0
+    share_after_day_one: float | None = None
+    median_hold_bars: float | None = None
 
     @property
     def eligible(self) -> bool:
@@ -149,7 +153,14 @@ class _CheckpointCallback(BaseCallback):
         result = evaluation.score(self._env, policy)
         m = result.metrics
         changes = sum(result.position_changes)
-        checkpoint = Checkpoint(timestep, m, changes)
+        checkpoint = Checkpoint(
+            timestep,
+            m,
+            changes,
+            segments_after_day_one=result.segments_after_day_one,
+            share_after_day_one=result.share_after_day_one,
+            median_hold_bars=result.median_hold_bars,
+        )
         self.checkpoints.append(checkpoint)
         # Strictly greater replaces, so ties keep the earliest.
         is_best = checkpoint.eligible and (
@@ -219,6 +230,9 @@ def fit(
     return Fit(model, checkpoints)
 
 
+MEASURES = ("segments_after_day_one", "share_after_day_one", "median_hold_bars")
+
+
 def write_learning_curve(checkpoints: list[Checkpoint], path: Path) -> None:
     from shadow_trader import evaluation
 
@@ -226,7 +240,9 @@ def write_learning_curve(checkpoints: list[Checkpoint], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["timestep", *metric_cols, "position_changes", "selected"])
+        writer.writerow(
+            ["timestep", *metric_cols, "position_changes", *MEASURES, "selected"]
+        )
         for c in checkpoints:
             m = asdict(c.metrics)
             writer.writerow(
@@ -234,6 +250,8 @@ def write_learning_curve(checkpoints: list[Checkpoint], path: Path) -> None:
                     c.timestep,
                     *(m[k] for k in metric_cols),
                     c.position_changes,
+                    # csv writes None as an empty cell: an empty measure
+                    *(getattr(c, k) for k in MEASURES),
                     c.selected,
                 ]
             )

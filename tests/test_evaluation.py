@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -521,3 +522,167 @@ def test_a_viewer_failure_warns_and_evaluate_still_writes_the_trace_and_report(
     assert training.test_trace_path().exists()
     assert not training.test_viewer_path().exists()
     assert "VERDICT" in out
+
+
+# --- Behavioural measures (a), (b), (c) (#234) -------------------------------
+
+DAY = 288  # decision Bars in day one
+LONG_SEG = (0, N + 1 + 400)  # 400 Actions: decision indices 0..399
+
+
+def long_env(segments=1):
+    segs = [(i * 500, i * 500 + LONG_SEG[1]) for i in range(segments)]
+    return env_for(segs, count=500 * segments)
+
+
+def stay_then(index, action, then=None):
+    """Flat until decision ``index``, then ``action`` (and ``then`` after it)."""
+    return [1] * index + [action] + ([] if then is None else [then] * 400)
+
+
+@pytest.mark.parametrize("index,after", [(DAY - 1, False), (DAY, True)])
+def test_a_change_counts_after_day_one_from_decision_index_288(index, after):
+    s = evaluation.score(long_env(), scripted(stay_then(index, 2, 2)))
+    assert s.segments_after_day_one == (1 if after else 0)
+    assert s.share_after_day_one == (1.0 if after else 0.0)
+
+
+def test_changes_only_inside_day_one_give_zero_segments_and_zero_share():
+    plan = [2, 2, 0, 0, 1] + [1] * 395  # three decided changes, all in day one
+    s = evaluation.score(long_env(2), scripted(plan, plan))
+    assert s.segments_after_day_one == 0
+    assert s.share_after_day_one == 0.0
+
+
+def hold(k, side=2):
+    """Enter ``side`` at decision 0, hold until Time in position reads ``k``, exit.
+
+    Time in position is 0 at decision 1 (the Bar after entry), so the exit at
+    decision ``k + 1`` sees ``k``.
+    """
+    return [side] * (k + 1) + [1]
+
+
+@pytest.mark.parametrize("k", [0, 1, 6, 50])
+def test_holding_long_for_k_bars_then_exiting_gives_a_median_hold_of_k(k):
+    s = evaluation.score(long_env(), scripted(hold(k) + [1] * 400))
+    assert s.median_hold_bars == k
+    assert s.share_after_day_one == 0.0  # entry and exit, both in day one
+
+
+def test_a_reversal_counts_as_a_change_out_of_its_side():
+    plan = [0, 0, 0, 2, 1] + [1] * 395  # short held 2, reversal; long held 0, exit
+    s = evaluation.score(long_env(), scripted(plan))
+    assert s.median_hold_bars == 1.0  # median of 2 and 0
+
+
+@pytest.mark.parametrize(
+    "plans,median",
+    [
+        ((hold(3) + hold(5, 0), hold(10)), 5.0),  # odd: 3, 5, 10
+        ((hold(3) + hold(5, 0), hold(10) + hold(20, 0)), 7.5),  # even: 3, 5, 10, 20
+    ],
+)
+def test_the_median_hold_pools_changes_across_segments(plans, median):
+    padded = [p + [1] * (400 - len(p)) for p in plans]
+    s = evaluation.score(long_env(2), scripted(*padded))
+    assert s.median_hold_bars == median
+
+
+def test_a_flat_policy_has_no_segments_after_day_one_and_empty_share_and_hold():
+    s = evaluation.score(long_env(2), always(1))
+    assert s.segments_after_day_one == 0
+    assert s.share_after_day_one is None
+    assert s.median_hold_bars is None
+
+
+def test_buy_and_holds_final_flatten_is_not_a_decided_change():
+    s = evaluation.buy_and_hold(long_env(2))
+    assert s.segments_after_day_one == 0
+    assert s.share_after_day_one == 0.0  # its one decided change: entry at index 0
+    assert s.median_hold_bars is None
+
+
+def test_segments_after_day_one_counts_segments_not_changes():
+    late = [1] * 300 + [2, 2, 0, 0, 1] + [1] * 95  # three changes after day one
+    early = [2, 1] + [1] * 398  # two changes in day one
+    s = evaluation.score(long_env(3), scripted(late, early, late))
+    assert s.segments_after_day_one == 2
+    assert s.share_after_day_one == pytest.approx(6 / 8)
+
+
+def test_the_measures_are_identical_with_and_without_times():
+    late = [1] * 300 + [2, 2, 0, 0, 1] + [1] * 95
+    plans = (hold(3) + late[6:], hold(10) + hold(20, 0) + [1] * 300 + [2, 1])
+    env = long_env(2)
+    plain = evaluation.score(env, scripted(*plans))
+    with_trace = traced(env, scripted(*plans))
+    assert with_trace.trace is not None
+    for name in ("segments_after_day_one", "share_after_day_one", "median_hold_bars"):
+        assert getattr(plain, name) == getattr(with_trace, name)
+    assert plain.median_hold_bars is not None and plain.share_after_day_one
+
+
+MEASURE_LABELS = (
+    "Segments with a change after day one:",
+    "share of changes after day one:",
+    "median hold at changes out of long/short (Bars):",
+)
+
+
+def test_cli_evaluate_prints_the_behavioural_measures_and_the_existing_report(
+    stored_bars,  # noqa: F811
+    monkeypatch,
+    capsys,
+):
+    real = evaluation.score
+    measures = iter([(3, 0.25, 7.5)])
+
+    def score(env, policy, *, times=None):
+        s = real(env, policy, times=times)
+        if times is None:  # the Baselines
+            return s
+        a, b, c = next(measures)
+        return replace(
+            s, segments_after_day_one=a, share_after_day_one=b, median_hold_bars=c
+        )
+
+    monkeypatch.setattr(evaluation, "score", score)
+    out = run_evaluate(capsys)
+    lines = out.splitlines()
+    block = [next(ln for ln in lines if label in ln) for label in MEASURE_LABELS]
+    assert [ln.split(":")[-1].strip() for ln in block] == ["3", "25.0%", "7.5"]
+    for label in ("net (pips)", "gross (pips)", "random Baseline:", "VERDICT"):
+        assert label in out
+
+
+def test_cli_evaluate_shows_empty_measures_as_a_dash(
+    stored_bars,  # noqa: F811
+    monkeypatch,
+    capsys,
+):
+    real = evaluation.score
+
+    def score(env, policy, *, times=None):
+        s = real(env, policy, times=times)
+        if times is None:
+            return s
+        return replace(
+            s, segments_after_day_one=0, share_after_day_one=None, median_hold_bars=None
+        )
+
+    monkeypatch.setattr(evaluation, "score", score)
+    lines = run_evaluate(capsys).splitlines()
+    block = [next(ln for ln in lines if label in ln) for label in MEASURE_LABELS]
+    assert [ln.split(":")[-1].strip() for ln in block] == ["0", "\u2013", "\u2013"]
+
+
+def test_trace_time_in_position_holds_raw_counts_beyond_one_day():
+    env = long_env()
+    trace = traced(env, always(2)).trace.to_pydict()
+    held = [t for t in trace["time_in_position"] if t is not None]
+    assert held == [0, *range(0, 399)]  # entry at 0, then 0..398 while long
+    assert max(held) > DAY
+    assert all(isinstance(t, int) for t in held)
+    assert trace["time_in_position"][:N] == [None] * N
+    assert trace["time_in_position"][-1] is None
