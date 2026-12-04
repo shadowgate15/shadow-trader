@@ -168,7 +168,7 @@ def changes(cols: Columns) -> list[dict]:
 
 
 def includes_final_flatten(cols: Columns) -> list[int]:
-    """The last Action rows whose Reward and ``cost_charged`` include the final flatten.
+    """The last Action rows whose net P&L and cost charged include the final flatten.
 
     That is, those that still held a Position: the row before each
     :func:`final_flatten` Bar.
@@ -179,13 +179,13 @@ def includes_final_flatten(cols: Columns) -> list[int]:
 def cumulative_net(cols: Columns) -> list[float]:
     """Per Bar, the net pips earned over the whole test period up to and with it.
 
-    Row ``k``'s Reward is earned over Bar ``k+1``, so Bar ``k`` sums the
-    Rewards of rows before it; the last Bar's value is the period's net pips.
+    Row ``k``'s net P&L is earned over Bar ``k+1``, so Bar ``k`` sums the
+    net P&L of rows before it; the last Bar's value is the period's net pips.
     """
     out, total = [], 0.0
-    for reward in cols["reward"]:
+    for pnl in cols["net_pnl"]:
         out.append(total)
-        total += reward or 0.0
+        total += pnl or 0.0
     return out
 
 
@@ -229,14 +229,14 @@ def strip(cols: Columns) -> list[dict]:
     """One Segment strip cell per Segment: its Bars and its net pips.
 
     ``bars`` counts Warm-up too, so cells size exactly like the chart.
-    ``net_pips`` sums the Segment's Rewards (null on Warm-up, so skipped).
+    ``net_pips`` sums the Segment's net P&L (null on Warm-up, so skipped).
     ``intensity`` is ``|net_pips|`` over the largest ``|net_pips|`` of the
     test period, in ``[0, 1]`` (0 everywhere when every Segment nets 0).
     """
     cells = []
     for first, last in _segment_rows(cols):
-        rewards = cols["reward"][first : last + 1]
-        net = sum(r for r in rewards if r is not None)
+        pnl = cols["net_pnl"][first : last + 1]
+        net = sum(r for r in pnl if r is not None)
         cells.append(
             {
                 "segment": cols["segment"][first],

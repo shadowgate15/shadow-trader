@@ -8,21 +8,23 @@ Ending flat. The environment does not force the Position flat, so after the
 last Bar's move the scorer closes whatever Position is open at that Bar's Mid
 and charges the usual Spread cost for it, at the Segment's last Bar (half the
 per-Bar cost per unit of Position crossed). That cost is subtracted from the
-Segment's final Reward and counts as one Position change. A Segment is entered
+Segment's final net P&L and counts as one Position change. A Segment is entered
 flat, so no Position crosses a Gap.
 
 Segments with fewer than ``window_size + 2`` Bars are skipped entirely: 25 Bars
-give one Observation but no Reward, so there is nothing to score.
+give one Observation but no net P&L, so there is nothing to score.
 
 Notional. Percentages are of one unit at the first evaluated Mid: the Mid close
 of the first scored Bar (index ``first + window_size``, where the first Action
 falls) of the first scored Segment. Buy-and-hold's % thus reads close to the
 pair's price change over the test Period.
 
-Rewards come from the environment already in pips. Equity is one continuous
+Scoring reads each Bar's unshaped net P&L (``info["net P&L"]``, in pips, after
+Spread cost) and never the Reward the environment returns, so Reward shaping
+cannot change a score. Equity is one continuous
  additive-pip curve across Segments (Segment two starts
-where one ended). Sharpe is computed over the per-Bar Rewards of each Segment
-joined together; each Segment's Rewards are its own, so no cross-Gap return is
+where one ended). Sharpe is computed over the per-Bar net P&L of each Segment
+joined together; each Segment's net P&L is its own, so no cross-Gap return is
 ever in the series.
 
 Baselines. Both go through :func:`score` on the same env, so they pay the same
@@ -71,7 +73,7 @@ class Metrics:
     sharpe: float  # per-Bar, un-annualised, ddof=1; 0.0 on zero variance
     max_drawdown_pips: float  # from a zero starting peak
     max_drawdown_pct: float  # percentage of notional
-    bars: int  # rewarded Bars
+    bars: int  # Bars that earn a net P&L
     segments: int
 
 
@@ -100,14 +102,14 @@ class Score:
         return self.metrics.net_pips + self.cost_pips
 
 
-def compute_metrics(rewards: Sequence[np.ndarray], notional: float) -> Metrics:
-    """Metrics from per-Segment Rewards in pips, one array per Segment.
+def compute_metrics(pnl: Sequence[np.ndarray], notional: float) -> Metrics:
+    """Metrics from per-Segment net P&L in pips, one array per Segment.
 
     ``notional`` is the Mid level net return and drawdown are expressed against.
     """
-    pips = np.concatenate([np.asarray(r, dtype=np.float64) for r in rewards] or [[]])
+    pips = np.concatenate([np.asarray(r, dtype=np.float64) for r in pnl] or [[]])
     if len(pips) == 0:
-        return Metrics(0.0, 0.0, 0.0, 0.0, 0.0, 0, len(rewards))
+        return Metrics(0.0, 0.0, 0.0, 0.0, 0.0, 0, len(pnl))
     equity = np.cumsum(pips)
     peak = np.maximum(np.maximum.accumulate(equity), 0.0)
     drawdown = float(np.max(peak - equity))
@@ -116,7 +118,7 @@ def compute_metrics(rewards: Sequence[np.ndarray], notional: float) -> Metrics:
     sharpe = float(pips.mean()) / sd if sd > 1e-12 else 0.0
     to_pct = PIP / notional * 100
     return Metrics(
-        net, net * to_pct, sharpe, drawdown, drawdown * to_pct, len(pips), len(rewards)
+        net, net * to_pct, sharpe, drawdown, drawdown * to_pct, len(pips), len(pnl)
     )
 
 
@@ -163,7 +165,7 @@ TRACE_SCHEMA = pa.schema(
         ("close", pa.float64()),
         ("action", pa.string()),
         ("position", pa.float64()),
-        ("reward", pa.float64()),
+        ("net_pnl", pa.float64()),
         ("cost_charged", pa.float64()),
         ("bar_spread_cost", pa.float64()),
         ("time_in_position", pa.int64()),
@@ -175,11 +177,11 @@ class _Trace:
     """The per-Bar trace of one :func:`score` roll, one row per Bar.
 
     Rows cover each scored Segment from its first Bar to its last: Warm-up rows
-    (no Action, Reward or Time in position), one row per Action, then the last
-    Bar (no Action, flat, no Reward, and no Time in position: nothing is
-    decided there). ``position`` is the one held after the
-    row's Action, so it earns that row's Reward. The final flatten is folded
-    into the last Action row's ``reward`` and ``cost_charged``, as
+    (no Action, net P&L or Time in position), one row per Action, then the last
+    Bar (no Action, flat, no net P&L, and no Time in position: nothing is
+    decided there). ``position`` is the one held after the row's Action, so
+    it earns that row's net P&L (``net_pnl``, never the Reward). The final
+    flatten is folded into the last Action row's ``net_pnl`` and ``cost_charged``, as
     :func:`score` books it, so the columns reconcile with the :class:`Score`.
     ``bar_spread_cost`` is the Bar's Spread cost (``env.cost_pips``) and
     ``time_in_position`` the environment's raw count (``env.time_in_position``),
@@ -201,7 +203,7 @@ class _Trace:
             r[name].append(float(env.mid[bar, k]))
         r["action"].append(None if action is None else ACTIONS[action])
         r["position"].append(0.0 if action is None else POSITIONS[action])
-        r["reward"].append(None)
+        r["net_pnl"].append(None)
         r["cost_charged"].append(0.0)
         r["bar_spread_cost"].append(float(env.cost_pips[bar]))
         r["time_in_position"].append(time_in_position)
@@ -215,12 +217,12 @@ class _Trace:
         self._row(self._bar, action, self._env.time_in_position)
         self._bar += 1
 
-    def earn(self, reward: float, cost: float) -> None:
-        self._rows["reward"][-1] = reward
+    def earn(self, net_pnl: float, cost: float) -> None:
+        self._rows["net_pnl"][-1] = net_pnl
         self._rows["cost_charged"][-1] = cost
 
     def end(self, flatten: float) -> None:
-        self._rows["reward"][-1] -= flatten
+        self._rows["net_pnl"][-1] -= flatten
         self._rows["cost_charged"][-1] += flatten
         self._row(self._bar, None, None)
 
@@ -240,7 +242,7 @@ class _NoTrace(_Trace):
     def decide(self, action: int) -> None:
         pass
 
-    def earn(self, reward: float, cost: float) -> None:
+    def earn(self, net_pnl: float, cost: float) -> None:
         pass
 
     def end(self, flatten: float) -> None:
@@ -258,7 +260,7 @@ def score(
     With ``times`` (every Bar's open time, indexed like ``env.mid``) the
     :attr:`Score.trace` of the roll is recorded too; see :class:`_Trace`.
     """
-    rewards, changes, notional, cost = [], [], None, 0.0
+    pnl, changes, notional, cost = [], [], None, 0.0
     decided: list[list[Decided]] = []
     trace = _NoTrace() if times is None else _Trace(env, times)
     for i, (first, stop) in enumerate(env.segments):
@@ -279,22 +281,22 @@ def score(
                     )
                 )
             trace.decide(action)
-            obs, reward, _, truncated, info = env.step(action)
-            rs.append(reward)
+            obs, _, _, truncated, info = env.step(action)  # the Reward is ignored
+            rs.append(info["net P&L"])
             cost += info["cost"]
             held.append(POSITIONS[action])
-            trace.earn(reward, info["cost"])
+            trace.earn(info["net P&L"], info["cost"])
         flatten = env.flatten_cost()
         rs[-1] -= flatten  # the final flatten, at the last Bar
         cost += flatten
         held.append(0.0)
         trace.end(flatten)
-        rewards.append(np.array(rs))
+        pnl.append(np.array(rs))
         changes.append(int(np.count_nonzero(np.diff(held))))
         if notional is None:
             notional = float(env.mid[first + env.window_size, 3])
     return Score(
-        compute_metrics(rewards, notional or 1.0),
+        compute_metrics(pnl, notional or 1.0),
         tuple(changes),
         cost,
         behaviour(decided),

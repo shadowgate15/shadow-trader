@@ -173,7 +173,11 @@ class TradingEnv(gym.Env):
     inside a single Segment. ``reset(options={"segment": i})`` instead runs
     the i-th Segment from its start through its last Bar, starting flat, for
     deterministic evaluation. ``info["bar"]`` is the Bar the next Action falls on;
-    after ``step``, ``info["cost"]`` is the Spread cost in pips just charged.
+    after ``step``, ``info["cost"]`` is the Spread cost in pips just charged and
+    ``info["net P&L"]`` the Bar's unshaped net P&L in pips (after that cost).
+    Scoring reads only the net P&L, never the Reward, so Reward shaping can
+    change training without changing any score. With no shaping configured
+    the Reward equals the net P&L.
 
     Spread cost. ``close_spread_pips`` is the close Spread (ask close minus bid
     close, in pips) of every Bar, or None for none. A Position change decided at
@@ -320,15 +324,16 @@ class TradingEnv(gym.Env):
         t = self._bar
         cost = self.cost_pips[t] / 2 * abs(target - self._position)
         move = (self.mid[t + 1, 3] - self.mid[t, 3]) / PIP
-        reward = target * move - float(cost)
+        net_pnl = float(target * move - cost)
+        reward = net_pnl  # no shaping configured: the Reward is the net P&L
         self._time_in_position = (
             self._time_in_position + 1 if target == self._position else 0
         )
         self._position = target
         self._bar = t + 1
         truncated = self._bar >= self._last
-        info = {"bar": self._bar, "cost": float(cost)}
-        return self._observation(), float(reward), False, truncated, info
+        info = {"bar": self._bar, "cost": float(cost), "net P&L": net_pnl}
+        return self._observation(), reward, False, truncated, info
 
 
 def _range(segment: Any) -> tuple[int, int]:

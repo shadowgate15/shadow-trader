@@ -338,6 +338,30 @@ def test_a_flat_policy_pays_no_cost():
     assert (s.cost_pips, s.gross_pips) == (0.0, 0.0)
 
 
+def shaped(env):
+    """``env`` with its Reward shaped away from the net P&L; info untouched."""
+    step = env.step
+
+    def shaped_step(action):
+        obs, reward, terminated, truncated, info = step(action)
+        return obs, 3.0 * reward + 100.0, terminated, truncated, info
+
+    env.step = shaped_step
+    return env
+
+
+def test_a_reward_differing_from_net_pnl_leaves_the_score_and_trace_unchanged():
+    plain = evaluation.score(busy(), busy_policy(), times=times_for(busy()))
+    s = evaluation.score(shaped(busy()), busy_policy(), times=times_for(busy()))
+    assert s.metrics == plain.metrics
+    assert s.position_changes == plain.position_changes
+    assert s.cost_pips == plain.cost_pips
+    assert s.behaviour == plain.behaviour
+    assert s.trace is not None
+    assert s.trace.equals(plain.trace)
+    assert plain.metrics.net_pips != 0.0  # a real, trading roll
+
+
 # --- The per-Bar trace (#220) -------------------------------------------------
 
 T0 = datetime(2024, 1, 1, tzinfo=UTC)
@@ -390,14 +414,14 @@ def test_warm_up_and_last_rows_have_no_action_reward_or_time_in_position():
         warm, acts, last = rows[:N], rows[N:-1], rows[-1]
         assert all(trace["segment"][r] == seg for r in rows)
         assert [trace["action"][r] for r in warm] == [None] * N
-        assert [trace["reward"][r] for r in warm] == [None] * N
+        assert [trace["net_pnl"][r] for r in warm] == [None] * N
         assert [trace["time_in_position"][r] for r in warm] == [None] * N
         assert [trace["position"][r] for r in warm] == [0.0] * N
         assert None not in [trace["action"][r] for r in acts]
-        assert None not in [trace["reward"][r] for r in acts]
+        assert None not in [trace["net_pnl"][r] for r in acts]
         assert None not in [trace["time_in_position"][r] for r in acts]
         assert trace["action"][last] is None
-        assert trace["reward"][last] is None
+        assert trace["net_pnl"][last] is None
         assert trace["time_in_position"][last] is None  # no decision there
         assert trace["position"][last] == 0.0
     actions = ["flat", "long", "long", "short", "short", "flat"]
@@ -407,7 +431,7 @@ def test_warm_up_and_last_rows_have_no_action_reward_or_time_in_position():
 
 def test_trace_rewards_and_costs_reconcile_with_the_score():
     s = traced(busy(), busy_policy())
-    rewards = s.trace.column("reward").drop_null().to_numpy()
+    rewards = s.trace.column("net_pnl").drop_null().to_numpy()
     assert rewards.sum() == pytest.approx(s.metrics.net_pips)
     assert sum(s.trace.column("cost_charged").to_pylist()) == pytest.approx(s.cost_pips)
     rows = s.trace.to_pydict()
@@ -415,7 +439,7 @@ def test_trace_rewards_and_costs_reconcile_with_the_score():
         np.array(
             [
                 r
-                for r, seg in zip(rows["reward"], rows["segment"], strict=True)
+                for r, seg in zip(rows["net_pnl"], rows["segment"], strict=True)
                 if seg == i and r is not None
             ]
         )
@@ -436,7 +460,7 @@ def test_the_forced_final_flatten_lands_in_the_last_action_row():
     move = (env.mid[bar + 1, 3] - env.mid[bar, 3]) / PIP
     assert trace["position"][last_action] == 1.0
     assert trace["cost_charged"][last_action] == pytest.approx(cost[bar + 1] / 2)
-    assert trace["reward"][last_action] == pytest.approx(move - cost[bar + 1] / 2)
+    assert trace["net_pnl"][last_action] == pytest.approx(move - cost[bar + 1] / 2)
     # costs land only where the Position changes, at the decision Bar's cost
     position = [0.0, *trace["position"]]
     for r, charged in enumerate(trace["cost_charged"]):
@@ -457,7 +481,7 @@ def test_trace_time_is_utc_and_parquet_round_trips_nulls_and_timestamps(tmp_path
     assert back.schema == trace.schema
     assert back.equals(trace)
     assert back.column("action").null_count == 2 * (N + 1)
-    assert back.column("reward").null_count == 2 * (N + 1)
+    assert back.column("net_pnl").null_count == 2 * (N + 1)
     assert back.column("time_in_position").null_count == 2 * (N + 1)
 
 
@@ -486,7 +510,7 @@ def test_cli_evaluate_writes_the_trace_and_leaves_the_report_unchanged(
     lines = out.splitlines()
     net = next(ln for ln in lines if ln.startswith(f"{'Agent':14}")).split()[1]
     assert float(net) == pytest.approx(
-        trace.column("reward").drop_null().to_numpy().sum(), abs=1e-4
+        trace.column("net_pnl").drop_null().to_numpy().sum(), abs=1e-4
     )
     assert "test_trace" not in out
 
