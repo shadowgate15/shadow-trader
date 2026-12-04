@@ -45,8 +45,9 @@ def test_a_failing_baseline_leaves_record_0_committed_and_pushed_on_the_branch(r
     result = run(FakeWorld(scores={0: LOSING}), LIMITS, repo=repo)
     assert result.stop is StopReason.ITERATION_CAP
     assert result.branch == BRANCH
-    assert git(repo, "rev-parse", f"{BRANCH}^") == main
-    assert git(repo, "show", "--name-only", "--format=", BRANCH).splitlines() == [
+    # record 0, then the final report (#257)
+    assert git(repo, "rev-parse", f"{BRANCH}~2") == main
+    assert git(repo, "show", "--name-only", "--format=", f"{BRANCH}^").splitlines() == [
         "loop/ledger.jsonl",
         "loop/ledger.md",
     ]

@@ -45,7 +45,12 @@ def ledger(repo):
 
 
 def subjects(repo, since="main"):
-    return git(repo, "log", "--format=%s", f"{since}..{BRANCH}").splitlines()[::-1]
+    """The branch's commit subjects, oldest first, up to the final report."""
+    *before, last = git(repo, "log", "--format=%s", f"{since}..{BRANCH}").splitlines()[
+        ::-1
+    ]
+    assert last == "loop: final report"
+    return before
 
 
 def test_a_kept_change_that_is_profitable_and_safe_stops_with_success(repo):
@@ -68,7 +73,7 @@ def test_a_kept_change_that_is_profitable_and_safe_stops_with_success(repo):
         "feat: iteration 1 change 0",
         "loop: ledger record 1",
     ]
-    assert it["commit"] == git(repo, "rev-parse", f"{BRANCH}^")
+    assert it["commit"] == git(repo, "rev-parse", f"{BRANCH}~2")
     assert git(repo, "rev-parse", f"origin/{BRANCH}") == git(repo, "rev-parse", BRANCH)
 
 
@@ -90,7 +95,7 @@ def test_a_change_below_the_threshold_is_reset_away_and_kept_under_a_ref(repo):
     ref = f"refs/loop/{RUN_ID}/iter-1"
     assert git(repo, "rev-parse", ref) == it["commit"]
     assert git(repo, "log", "-1", "--format=%s", ref) == "feat: iteration 1 change 0"
-    assert git(repo, "rev-parse", f"{ref}^") == git(repo, "rev-parse", f"{BRANCH}~1")
+    assert git(repo, "rev-parse", f"{ref}^") == git(repo, "rev-parse", f"{BRANCH}~2")
     assert git(repo, "ls-remote", "origin", "refs/loop/*") == ""
     assert git(worktree(repo), "status", "--porcelain") == ""
     [(number, comment, label)] = world.closed

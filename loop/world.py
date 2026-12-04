@@ -55,6 +55,11 @@ class World(Protocol):
         """Label issue ``number`` and close it with ``comment``."""
         ...
 
+    def open_draft_pr(self, branch: str, title: str, body_file: Path) -> str:
+        """Open a draft PR from ``branch`` (already pushed) to ``main`` with
+        ``body_file``'s text as its body; returns the PR's URL."""
+        ...
+
     def score_seed(
         self, worktree: Path, seed: int, out: Path, deadline: datetime | None = None
     ) -> bool:

@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from loop import frozen, git, ledger, proposal, resume, sessions
+from loop import frozen, git, ledger, proposal, report, resume, sessions
 from loop.judge import PROFITABLE, SAFE, SeedResult, aggregate, criteria, read_seed
 from loop.sessions import SessionResult
 from loop.world import World
@@ -441,6 +441,17 @@ def _prune(run: _Run, records: list[dict]) -> None:
             path.unlink()
 
 
+def _report(world: World, run: _Run, records: list[dict], stop: StopReason) -> None:
+    """Commit and push ``loop/report.md``, then open the run's one draft PR with
+    the report as its body. The PR is never merged here."""
+    path = report.write(run.worktree, records, run.run_id, stop.value)
+    git.commit(run.worktree, [path], "loop: final report")
+    git.push(run.worktree, run.branch)
+    title = report.title(run.run_id, stop.value)
+    url = world.open_draft_pr(run.branch, title, run.worktree / path)
+    _say(f"draft PR: {url}")
+
+
 def _resume(world: World, this: _Run) -> list[dict]:
     """The records already on the run's branch, after discarding any abandoned
     attempt at the next iteration (see :mod:`loop.resume`)."""
@@ -481,5 +492,5 @@ def run(
         _record(this, record)
         records = ledger.read(this.worktree)
         _prune(this, records)
-    # #257: the final report and draft PR go here.
+    _report(world, this, records, stop)
     return RunResult(this.run_id, this.branch, this.worktree, stop)

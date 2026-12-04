@@ -89,7 +89,11 @@ def ledger(repo):
 
 
 def subjects(repo):
-    return git(repo, "log", "--format=%s", f"main..{BRANCH}").splitlines()[::-1]
+    """The branch's commit subjects, oldest first, up to the final report."""
+    log = git(repo, "log", "--reverse", "--format=%s", f"main..{BRANCH}")
+    *before, last = log.splitlines()
+    assert last == "loop: final report"
+    return before
 
 
 def test_a_crash_after_implement_restarts_that_iteration_from_diagnose(repo):

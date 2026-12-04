@@ -168,6 +168,7 @@ class FakeWorld:
     checks: list[tuple[int, str]] = field(default_factory=list)
     issues: dict[int, Issue] = field(default_factory=dict)
     closed: list[tuple[int, str, str]] = field(default_factory=list)
+    prs: list[tuple[str, str, str]] = field(default_factory=list)  # #257
     n: int = 0  # the iteration the last diagnose session was for
 
     def now(self) -> datetime:
@@ -272,6 +273,10 @@ class FakeWorld:
 
     def close_issue(self, number: int, comment: str, label: str) -> None:
         self.closed.append((number, comment, label))
+
+    def open_draft_pr(self, branch: str, title: str, body_file: Path) -> str:
+        self.prs.append((branch, title, body_file.read_text()))
+        return f"https://github.com/o/r/pull/{len(self.prs)}"
 
 
 PROBE_CMD = "echo loop-deny-probe"
