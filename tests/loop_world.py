@@ -12,6 +12,9 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from loop.proposal import Issue
+from loop.sessions import Session, SessionResult
+
 SEEDS = (42, 43, 44, 45, 46)
 START = datetime(2026, 12, 4, 15, 30, 0, tzinfo=UTC)
 RUN_ID = "20261204-153000"  # what START makes the run id
@@ -96,16 +99,70 @@ PASSING = {42: Seed(1000.0), 43: Seed(900.0), 44: Seed(1100.0)} | {
 }
 
 
+SECTIONS = (
+    "Diagnosis",
+    "Lever",
+    "Change",
+    "Hypothesis",
+    "Expected effect",
+    "Related prior iterations",
+    "Probes run",
+    "Tests for `implement`",
+)
+
+
+def proposal(lever: str = "Observation", skip: str | None = None) -> str:
+    """An issue body with the 8 section headings (less ``skip``)."""
+    parts = []
+    for name in SECTIONS:
+        if name == skip:
+            continue
+        text = f"{lever}\nwidens the Window" if name == "Lever" else f"{name} text"
+        parts.append(f"## {name}\n\n{text}\n")
+    return "\n".join(parts)
+
+
+@dataclass(frozen=True)
+class Iter:
+    """One iteration's script: what each session does and which checks fail.
+
+    Scores for the iteration come from ``FakeWorld.scores`` as for the baseline.
+    """
+
+    diagnose: str = "success"  # the session's result subtype, or "timeout"
+    no_further_change: str | None = None  # diagnose's reason, when it proposes none
+    title: str | None = None  # default "Iteration N: widen the Window"
+    body: str | None = None  # default proposal()
+    issue_exists: bool = True
+    implement: str = "success"
+    commits: int = 1
+    dirty: bool = False
+    failing: frozenset[str] = frozenset()  # check names that fail
+    train_error: bool = False  # seed 44 fails to train
+
+
+def issue_number(n: int) -> int:
+    return 100 + n
+
+
 @dataclass
 class FakeWorld:
-    """Scripted side effects. ``scores`` maps an iteration to its seeds' results."""
+    """Scripted side effects. ``scores`` maps an iteration to its seeds' results
+    and ``iterations`` scripts each iteration's sessions and checks."""
 
     scores: dict[int, dict[int, Seed]]
+    iterations: dict[int, Iter] = field(default_factory=dict)
     gh_ok: bool = True
     claude_ok: bool = True
+    deny_wins: bool = True
     tick: timedelta = timedelta(seconds=1)
     clock: datetime = START
     scored: list[tuple[int, int, Path, Path]] = field(default_factory=list)
+    sessions: list[tuple[Path, Session]] = field(default_factory=list)
+    checks: list[tuple[int, str]] = field(default_factory=list)
+    issues: dict[int, Issue] = field(default_factory=dict)
+    closed: list[tuple[int, str, str]] = field(default_factory=list)
+    n: int = 0  # the iteration the last diagnose session was for
 
     def now(self) -> datetime:
         t = self.clock
@@ -121,11 +178,69 @@ class FakeWorld:
     def score_seed(self, worktree: Path, seed: int, out: Path) -> bool:
         iteration = int(out.parent.name.removeprefix("iter-"))
         self.scored.append((iteration, seed, worktree, out))
+        script = self.iterations.get(iteration, Iter())
+        if script.train_error and seed == 44:
+            return False
         s = self.scores[iteration][seed]
         out.mkdir(parents=True, exist_ok=True)
         (out / "results.json").write_text(json.dumps(results(seed, s), indent=2))
         write_learning_curve(out / "learning_curve.csv", s)
+        (out / "ppo_eurusd.zip").write_bytes(b"model")
+        (out / "ppo_eurusd_best.zip").write_bytes(b"best model")
+        (out / "test_viewer.html").write_text("<html></html>")
         return True
+
+    def run_session(self, cwd: Path, session: Session) -> SessionResult:
+        self.sessions.append((cwd, session))
+        if session.name == "probe":
+            denied = [{"tool_name": "Bash", "tool_input": {"command": PROBE_CMD}}]
+            return SessionResult(
+                "success", 0.01, 2, None, tuple(denied if self.deny_wins else ())
+            )
+        if session.name == "diagnose":
+            self.n += 1
+            return self._diagnose(cwd, self.iterations.get(self.n, Iter()))
+        return self._implement(cwd, self.iterations.get(self.n, Iter()))
+
+    def _diagnose(self, cwd: Path, script: Iter) -> SessionResult:
+        if script.diagnose != "success":
+            return SessionResult(script.diagnose, 1.5, 60)
+        if script.no_further_change is not None:
+            out = {"no_further_change": True, "reason": script.no_further_change}
+            return SessionResult("success", 2.0, 30, out)
+        number = issue_number(self.n)
+        if script.issue_exists:
+            self.issues[number] = Issue(
+                number,
+                f"https://github.com/o/r/issues/{number}",
+                script.title or f"Iteration {self.n}: widen the Window",
+                proposal() if script.body is None else script.body,
+            )
+        return SessionResult("success", 2.0, 30, {"issue": number})
+
+    def _implement(self, cwd: Path, script: Iter) -> SessionResult:
+        for k in range(script.commits):
+            path = cwd / "src" / f"change_{self.n}_{k}.py"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"WINDOW = {self.n}\n")
+            git(cwd, "add", str(path))
+            git(cwd, "commit", "-q", "-m", f"feat: iteration {self.n} change {k}")
+        if script.dirty:
+            (cwd / "stray.txt").write_text("left behind\n")
+        return SessionResult(script.implement, 9.0, 120)
+
+    def run_check(self, worktree: Path, check: str, log: Path) -> bool:
+        self.checks.append((self.n, check))
+        return check not in self.iterations.get(self.n, Iter()).failing
+
+    def read_issue(self, number: int) -> Issue | None:
+        return self.issues.get(number)
+
+    def close_issue(self, number: int, comment: str, label: str) -> None:
+        self.closed.append((number, comment, label))
+
+
+PROBE_CMD = "echo loop-deny-probe"
 
 
 def git(cwd: Path, *args: str) -> str:

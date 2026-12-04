@@ -11,3 +11,6 @@ wheels/
 
 .claude/worktrees
 data/
+
+# The loop diagnose session's scratch space
+.loop-scratch/

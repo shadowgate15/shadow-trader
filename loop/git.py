@@ -40,3 +40,21 @@ def commit(worktree: Path, paths: list[Path], message: str) -> str:
 def push(worktree: Path, branch: str) -> None:
     """Push ``branch`` to ``origin``, tracking it."""
     git(worktree, "push", "-q", "-u", "origin", branch)
+
+
+def commits_since(worktree: Path, base: str) -> list[str]:
+    """The commits on ``HEAD`` after ``base``, oldest first."""
+    out = git(worktree, "rev-list", "--reverse", f"{base}..HEAD")
+    return out.splitlines()
+
+
+def set_ref(repo: Path, ref: str, commit: str) -> None:
+    """Point ``ref`` (e.g. ``refs/loop/<run-id>/iter-3``) at ``commit``."""
+    git(repo, "update-ref", ref, commit)
+
+
+def reset_hard(worktree: Path, commit: str) -> None:
+    """Move the checked-out branch to ``commit`` and drop every change and
+    untracked file (ignored files stay)."""
+    git(worktree, "reset", "-q", "--hard", commit)
+    git(worktree, "clean", "-q", "-fd")

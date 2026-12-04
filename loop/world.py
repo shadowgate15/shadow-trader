@@ -3,14 +3,14 @@
 ``run(world, limits)`` reaches the outside only through a :class:`World`. The
 real one (:mod:`loop.real_world`) shells out to ``gh``, ``claude`` and ``uv``;
 tests pass a scripted fake. Git runs for real in both (see :mod:`loop.git`).
-
-Later tickets add the diagnose and implement sessions, issue reads and closes,
-and the checks (pytest, ruff, ty) here.
 """
 
 from datetime import datetime
 from pathlib import Path
 from typing import Protocol
+
+from loop.proposal import Issue
+from loop.sessions import Session, SessionResult
 
 
 class World(Protocol):
@@ -24,6 +24,29 @@ class World(Protocol):
 
     def claude_available(self) -> bool:
         """Whether ``claude`` is on PATH."""
+        ...
+
+    def run_session(self, cwd: Path, session: Session) -> SessionResult:
+        """Run ``session`` as headless ``claude -p`` with ``cwd`` as its working
+        directory, stopping it past ``session.timeout_seconds`` (subtype
+        ``timeout``)."""
+        ...
+
+    def run_check(self, worktree: Path, check: str, log: Path) -> bool:
+        """Run the named check on ``worktree``'s code; whether it passed.
+
+        Checks are named by the reason code their failure rejects with:
+        ``tests`` (pytest), ``ruff`` (``ruff check`` and ``ruff format
+        --check``) and ``ty`` (``ty check``). Output goes to ``log``.
+        """
+        ...
+
+    def read_issue(self, number: int) -> Issue | None:
+        """Issue ``number`` in this repository, or None if there is none."""
+        ...
+
+    def close_issue(self, number: int, comment: str, label: str) -> None:
+        """Label issue ``number`` and close it with ``comment``."""
         ...
 
     def score_seed(self, worktree: Path, seed: int, out: Path) -> bool:

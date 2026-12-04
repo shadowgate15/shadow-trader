@@ -9,12 +9,18 @@ A record is plain JSON:
 - ``seeds``: one :class:`~loop.judge.SeedResult` each, as a dict;
 - ``aggregate``: ``mean``, ``sd``, ``se``, ``net_positive_seeds``, ``delta``,
   ``threshold`` (the last two null on the baseline);
-- outcome: ``outcome`` (``baseline``, ``kept``, ``rejected``, ``failed``) and
-  ``reason`` (a reason code, or null);
+- outcome: ``outcome`` (``baseline``, ``kept``, ``rejected``, ``failed``),
+  ``reason`` (a reason code, or null) and ``detail`` (what went wrong, or null);
 - ``criteria``: ``{"P1": {passed, value, threshold, rule}, ...}``, plus
   ``profitable`` and ``safe``;
 - ``buy_and_hold``: its ``results.json`` scores, in record 0 only;
-- cost: ``wall_time`` (seconds per phase) and ``sessions`` (USD and turns each).
+- cost: ``wall_time`` (seconds per phase: ``diagnose``, ``implement``,
+  ``checks``, ``score``) and ``sessions`` (``{name, subtype, usd, turns,
+  seconds}`` each).
+
+An iteration that failed before scoring has ``seeds`` empty and ``aggregate``,
+``criteria``, ``profitable`` and ``safe`` null; ``commit`` is null if it made
+no commit.
 """
 
 import json
@@ -57,7 +63,11 @@ def _num(x: float | None, places: int = 1) -> str:
 
 def _mean_se(r: dict) -> str:
     a = r["aggregate"]
-    return f"{_num(a['mean'])} ± {_num(a['se'])}"
+    return "—" if a is None else f"{_num(a['mean'])} ± {_num(a['se'])}"
+
+
+def _delta(r: dict) -> str:
+    return "—" if r["aggregate"] is None else _num(r["aggregate"]["delta"])
 
 
 def _title(r: dict) -> str:
@@ -72,6 +82,8 @@ def _outcome(r: dict) -> str:
 
 
 def _failed(r: dict, names: tuple[str, ...]) -> str:
+    if r["criteria"] is None:
+        return "—"
     failed = [k for k in names if not r["criteria"][k]["passed"]]
     return ", ".join(failed) or "none"
 
@@ -108,18 +120,25 @@ def _index(records: list[dict]) -> list[str]:
     for r in records:
         lines.append(
             f"| {r['n']} | {r['lever'] or '—'} | {_title(r)} | {_outcome(r)} | "
-            f"{_mean_se(r)} | {_num(r['aggregate']['delta'])} | "
+            f"{_mean_se(r)} | {_delta(r)} | "
             f"{_failed(r, SAFE)} |"
         )
     return lines
 
 
 def _block(r: dict, role: str) -> list[str]:
+    commit = "No commit" if r["commit"] is None else f"Commit `{r['commit'][:7]}`"
     lines = [
         f"### Iteration {r['n']}: {_title(r)} ({role})",
         "",
-        f"Commit `{r['commit'][:7]}`. {_outcome(r)}.",
+        f"{commit}. {_outcome(r)}.",
         "",
+    ]
+    if r.get("detail"):
+        lines += [r["detail"], ""]
+    if r["aggregate"] is None:
+        return [*lines, "Not scored.", ""]
+    lines += [
         "| Seed | Net | Sharpe | Max DD | Changes | Gross | Spread cost "
         "| (a) | (b) | (c) | Checkpoint | Validation net |",
         "| - | - | - | - | - | - | - | - | - | - | - | - |",

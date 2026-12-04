@@ -5,14 +5,16 @@ effect except git goes through the :class:`~loop.world.World`.
 """
 
 import enum
+import math
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 
-from loop import git, ledger
-from loop.judge import PROFITABLE, SAFE, aggregate, criteria, read_seed
+from loop import git, ledger, proposal, sessions
+from loop.judge import PROFITABLE, SAFE, SeedResult, aggregate, criteria, read_seed
+from loop.sessions import SessionResult
 from loop.world import World
 
 MAIN = "main"
@@ -31,7 +33,22 @@ class Limits:
 
 
 class StopReason(enum.StrEnum):
-    SUCCESS = "success"
+    """Why a run stopped. Anything but ``SUCCESS`` reads "not achievable under
+    current scope"."""
+
+    SUCCESS = "success"  # the Incumbent is Profitable and Safe
+    REJECTIONS = "consecutive_rejections"  # limits.max_rejections in a row
+    ITERATION_CAP = "iteration_cap"  # limits.max_iterations iterations run
+    NO_FURTHER_CHANGE = "no_further_change"  # diagnose proposed nothing
+
+
+# The checks after implement, in order. Each is named by the reason code its
+# failure rejects with (see World.run_check).
+CHECKS = ("tests", "ruff", "ty")
+
+# A record's outcome besides the baseline's: ``kept``, ``rejected`` (only
+# below_threshold) or ``failed`` (every other reason code).
+KEPT, REJECTED, FAILED = "kept", "rejected", "failed"
 
 
 @dataclass(frozen=True)
@@ -39,7 +56,7 @@ class RunResult:
     run_id: str
     branch: str
     worktree: Path
-    stop: StopReason | None  # None: stopped before any stop rule applied
+    stop: StopReason
 
 
 class PreflightError(Exception):
@@ -65,8 +82,19 @@ class _Run:
     def worktree(self) -> Path:
         return self.repo / WORKTREES / f"loop-{self.run_id}"
 
+    @property
+    def data(self) -> Path:
+        return self.repo / DATA / self.run_id
+
+    def iter_dir(self, n: int) -> Path:
+        return self.data / f"iter-{n:03d}"
+
     def seed_out(self, n: int, seed: int) -> Path:
-        return self.repo / DATA / self.run_id / f"iter-{n:03d}" / f"seed-{seed}"
+        return self.iter_dir(n) / f"seed-{seed}"
+
+    def ref(self, n: int) -> str:
+        """Where a rejected iteration's code is kept (never pushed)."""
+        return f"refs/loop/{self.run_id}/iter-{n}"
 
 
 def _say(text: str) -> None:
@@ -84,13 +112,21 @@ def preflight(world: World, repo: Path) -> None:
         problems.append("claude is not on PATH")
     if problems:
         raise PreflightError("preflight failed: " + "; ".join(problems))
+    if not sessions.deny_won(world.run_session(repo, sessions.probe())):
+        raise PreflightError(
+            "preflight failed: in a claude -p probe, a narrow deny rule did not "
+            "override a broad allow rule, so the sessions' deny lists can't be "
+            "trusted"
+        )
 
 
 def _run_id(now: datetime) -> str:
     return now.strftime("%Y%m%d-%H%M%S")
 
 
-def _score(world: World, run: _Run, n: int, limits: Limits) -> list:
+def _score(
+    world: World, run: _Run, n: int, limits: Limits
+) -> list[tuple[SeedResult, dict]]:
     """Score the worktree on every seed, ``limits.jobs`` at a time."""
     outs = {seed: run.seed_out(n, seed) for seed in limits.seeds}
     with ThreadPoolExecutor(max_workers=limits.jobs) as pool:
@@ -131,6 +167,7 @@ def _baseline(world: World, run: _Run, limits: Limits, commit: str) -> dict:
         "aggregate": {**asdict(agg), "delta": None, "threshold": None},
         "outcome": "baseline",
         "reason": None,
+        "detail": None,
         "criteria": {k: asdict(c) for k, c in crit.items()},
         "profitable": all(crit[k].passed for k in PROFITABLE),
         "safe": all(crit[k].passed for k in SAFE),
@@ -147,6 +184,226 @@ def _record(run: _Run, record: dict) -> None:
     git.push(run.worktree, run.branch)
 
 
+class _Reject(Exception):
+    """Ends an iteration early with a reason code."""
+
+    def __init__(self, reason: str, detail: str) -> None:
+        super().__init__(detail)
+        self.reason = reason
+        self.detail = detail
+
+
+class _Iteration:
+    """One iteration, from diagnose to its closed issue. :meth:`run` returns its
+    Ledger record; afterwards the branch holds the change only if it was kept.
+
+    The protocol: diagnose -> check the Proposal -> implement -> check its
+    commits -> pytest -> ruff -> ty -> score every seed -> keep, or keep the
+    code under a ref and reset to the pre-iteration HEAD -> close the issue.
+    """
+
+    def __init__(
+        self, world: World, run: _Run, limits: Limits, records: list[dict]
+    ) -> None:
+        self.world, self.this, self.limits = world, run, limits
+        self.n = records[-1]["n"] + 1
+        self.baseline = records[0]
+        self.incumbent = ledger.incumbent(records)
+        self.head = git.rev(run.worktree)
+        self.dir = run.iter_dir(self.n)
+        self.issue: proposal.Issue | None = None
+        self.record: dict = {
+            "n": self.n,
+            "issue": None,
+            "lever": None,
+            "started": None,
+            "ended": None,
+            "incumbent_before": self.incumbent["commit"],
+            "commit": None,
+            "seeds": [],
+            "aggregate": None,
+            "outcome": None,
+            "reason": None,
+            "detail": None,
+            "criteria": None,
+            "profitable": None,
+            "safe": None,
+            "wall_time": {},
+            "sessions": [],
+        }
+
+    def run(self) -> dict:
+        r = self.record
+        r["started"] = self.world.now().isoformat()
+        try:
+            self._diagnose()
+            self._implement()
+            self._checks()
+            self._decide(self._score())
+        except _Reject as e:
+            r["outcome"], r["reason"], r["detail"] = FAILED, e.reason, e.detail
+        if r["outcome"] != KEPT:
+            self._reset()
+        if self.issue is not None:
+            self.world.close_issue(
+                self.issue.number,
+                proposal.closing_comment(r, self._where()),
+                proposal.LABEL,
+            )
+        r["ended"] = self.world.now().isoformat()
+        return r
+
+    def _session(self, session: sessions.Session) -> SessionResult:
+        started = self.world.now()
+        result = self.world.run_session(self.this.worktree, session)
+        seconds = (self.world.now() - started).total_seconds()
+        self.record["wall_time"][session.name] = seconds
+        self.record["sessions"].append(result.ledger(session.name, seconds))
+        if not result.ok:
+            raise _Reject(
+                result.reason, f"the {session.name} session ended {result.subtype}"
+            )
+        return result
+
+    def _diagnose(self) -> None:
+        self.dir.mkdir(parents=True, exist_ok=True)
+        log = self.dir / "diagnose.json"
+        out = self._session(sessions.diagnose(self.n, self.this.run_id, log))
+        o = out.structured_output or {}
+        if o.get("no_further_change") is True:
+            raise _Reject("no_further_change", str(o.get("reason") or "no reason"))
+        number = o.get("issue")
+        if not isinstance(number, int) or isinstance(number, bool):
+            raise _Reject("session_error", "diagnose returned no issue number")
+        issue = self.world.read_issue(number)
+        if issue is not None:
+            self.issue = issue
+            self.record["issue"] = {
+                "number": issue.number,
+                "url": issue.url,
+                "title": issue.title,
+            }
+            self.record["lever"] = proposal.lever(issue)
+        problems = proposal.problems(issue, self.n)
+        if problems:
+            detail = f"issue #{number} is not a valid Proposal: " + "; ".join(problems)
+            raise _Reject("session_error", detail)
+
+    def _implement(self) -> None:
+        assert self.issue is not None
+        log = self.dir / "implement.json"
+        self._session(sessions.implement(self.issue.number, log))
+        wt = self.this.worktree
+        if not git.commits_since(wt, self.head):
+            raise _Reject("session_error", "implement made no commit")
+        if not git.is_clean(wt):
+            raise _Reject("session_error", "implement left the tree dirty")
+        self.record["commit"] = git.rev(wt)
+        # #256: reject commits that touch a wholly frozen path here.
+
+    def _checks(self) -> None:
+        started = self.world.now()
+        try:
+            for check in CHECKS:
+                log = self.dir / f"check-{check}.log"
+                if not self.world.run_check(self.this.worktree, check, log):
+                    raise _Reject(check, f"`{check}` failed; see {log}")
+            # #256: the frozen checks (hashes, tests/frozen) go here.
+        finally:
+            seconds = (self.world.now() - started).total_seconds()
+            self.record["wall_time"]["checks"] = seconds
+
+    def _score(self) -> list[tuple[SeedResult, dict]]:
+        started = self.world.now()
+        _say(f"iteration {self.n}: scoring on seeds {list(self.limits.seeds)}")
+        try:
+            scored = _score(self.world, self.this, self.n, self.limits)
+        except ScoringError as e:
+            raise _Reject("train_error", str(e)) from e
+        finally:
+            seconds = (self.world.now() - started).total_seconds()
+            self.record["wall_time"]["score"] = seconds
+        # #256: the buy-and-hold golden check against the baseline goes here.
+        return scored
+
+    def _decide(self, scored: list[tuple[SeedResult, dict]]) -> None:
+        """Keep iff mean_new - mean_inc > 2 sqrt(SE_new^2 + SE_inc^2), reusing
+        the Incumbent's per-seed results."""
+        r = self.record
+        seeds = [s for s, _ in scored]
+        agg = aggregate(seeds)
+        inc = self.incumbent["aggregate"]
+        delta = agg.mean - inc["mean"]
+        threshold = 2 * math.sqrt(agg.se**2 + inc["se"] ** 2)
+        crit = criteria(seeds, agg, self.baseline["buy_and_hold"])
+        r["seeds"] = [asdict(s) for s in seeds]
+        r["aggregate"] = {**asdict(agg), "delta": delta, "threshold": threshold}
+        r["criteria"] = {k: asdict(c) for k, c in crit.items()}
+        r["profitable"] = all(crit[k].passed for k in PROFITABLE)
+        r["safe"] = all(crit[k].passed for k in SAFE)
+        if delta > threshold:
+            r["outcome"] = KEPT
+        else:
+            r["outcome"], r["reason"] = REJECTED, "below_threshold"
+            r["detail"] = f"delta {delta:,.1f} is not above {threshold:,.1f}"
+
+    def _reset(self) -> None:
+        """Keep any new code under the iteration's ref, then put the branch back
+        at its pre-iteration HEAD."""
+        wt = self.this.worktree
+        if git.commits_since(wt, self.head):
+            commit = git.rev(wt)
+            self.record["commit"] = commit
+            git.set_ref(wt, self.this.ref(self.n), commit)
+        git.reset_hard(wt, self.head)
+
+    def _where(self) -> str:
+        commit = self.record["commit"]
+        if commit is None:
+            return "no commit"
+        if self.record["outcome"] == KEPT:
+            return f"kept on `{self.this.branch}` at {commit}"
+        return f"not kept; the code is under `{self.this.ref(self.n)}` at {commit}"
+
+
+def _rejection_streak(records: list[dict]) -> int:
+    streak = 0
+    for r in reversed(records):
+        if r["outcome"] not in (REJECTED, FAILED):
+            break
+        streak += 1
+    return streak
+
+
+def stop_reason(records: list[dict], limits: Limits) -> StopReason | None:
+    """The stop rule the Ledger so far meets, if any. Success is judged on the
+    Incumbent only, so a rejected configuration never ends the loop."""
+    inc = ledger.incumbent(records)
+    if inc["profitable"] and inc["safe"]:
+        return StopReason.SUCCESS
+    last = records[-1]
+    if last["reason"] == "no_further_change":
+        return StopReason.NO_FURTHER_CHANGE
+    if _rejection_streak(records) >= limits.max_rejections:
+        return StopReason.REJECTIONS
+    if last["n"] >= limits.max_iterations:
+        return StopReason.ITERATION_CAP
+    return None
+
+
+def _prune(run: _Run, records: list[dict]) -> None:
+    """Keep model zips only for the Incumbent and the latest iteration, and no
+    viewer HTML at all."""
+    keep = {
+        run.iter_dir(ledger.incumbent(records)["n"]),
+        run.iter_dir(records[-1]["n"]),
+    }
+    for path in run.data.glob("iter-*/seed-*/*"):
+        old_model = path.suffix == ".zip" and path.parent.parent not in keep
+        if old_model or path.suffix == ".html":
+            path.unlink()
+
+
 def run(world: World, limits: Limits, repo: Path | None = None) -> RunResult:
     """Run the loop from the clean ``main`` checkout at ``repo`` (default: here)."""
     repo = (repo or Path.cwd()).resolve()
@@ -155,7 +412,15 @@ def run(world: World, limits: Limits, repo: Path | None = None) -> RunResult:
     commit = git.rev(repo, MAIN)
     _say(f"run {this.run_id}: branch {this.branch} at {this.worktree}")
     git.add_worktree(repo, this.worktree, this.branch, commit)
-    record = _baseline(world, this, limits, commit)
-    _record(this, record)
-    stop = StopReason.SUCCESS if record["profitable"] and record["safe"] else None
+    _record(this, _baseline(world, this, limits, commit))
+    records = ledger.read(this.worktree)
+    _prune(this, records)
+    # #258: --resume joins here with the records already on the branch.
+    while (stop := stop_reason(records, limits)) is None:
+        record = _Iteration(world, this, limits, records).run()
+        _say(f"iteration {record['n']}: {record['outcome']} ({record['reason']})")
+        _record(this, record)
+        records = ledger.read(this.worktree)
+        _prune(this, records)
+    # #257: the final report and draft PR go here.
     return RunResult(this.run_id, this.branch, this.worktree, stop)
