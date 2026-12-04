@@ -62,16 +62,21 @@ def default_out() -> Path:
     return config.DATA_DIR / "model"
 
 
+def _in(out: Path | None, name: str) -> Path:
+    """``name`` under ``out``, or under default_out() when ``out`` is None."""
+    return (out or default_out()) / name
+
+
 def model_path(out: Path | None = None) -> Path:
-    return (out or default_out()) / "ppo_eurusd.zip"
+    return _in(out, "ppo_eurusd.zip")
 
 
 def best_model_path(out: Path | None = None) -> Path:
-    return (out or default_out()) / "ppo_eurusd_best.zip"
+    return _in(out, "ppo_eurusd_best.zip")
 
 
 def learning_curve_path(out: Path | None = None) -> Path:
-    return (out or default_out()) / "learning_curve.csv"
+    return _in(out, "learning_curve.csv")
 
 
 def learning_curve_plot_path(out: Path | None = None) -> Path:
@@ -80,17 +85,17 @@ def learning_curve_plot_path(out: Path | None = None) -> Path:
 
 def test_trace_path(out: Path | None = None) -> Path:
     """The per-Bar trace of the Agent over the test Period, written by evaluate."""
-    return (out or default_out()) / "test_trace.parquet"
+    return _in(out, "test_trace.parquet")
 
 
 def test_viewer_path(out: Path | None = None) -> Path:
     """The candlestick viewer of the test Period, written by evaluate."""
-    return (out or default_out()) / "test_viewer.html"
+    return _in(out, "test_viewer.html")
 
 
 def results_path(out: Path | None = None) -> Path:
     """The machine-readable scores of one evaluate run, written by evaluate."""
-    return (out or default_out()) / "results.json"
+    return _in(out, "results.json")
 
 
 def pin_threads() -> None:

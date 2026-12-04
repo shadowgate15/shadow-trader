@@ -103,22 +103,27 @@ class Criterion:
 
 
 def criteria(
-    seeds: list[SeedResult], agg: Aggregate, hold: dict
+    seeds: list[SeedResult], agg: Aggregate, buy_and_hold: dict
 ) -> dict[str, Criterion]:
     """P1-P4 (Profitable) and S1-S3 (Safe) for ``seeds`` against buy-and-hold."""
     n = len(seeds)
-    excess = agg.mean - hold["net_pips"]
+    excess = agg.mean - buy_and_hold["net_pips"]
     p2_bar = P2_SE_MULTIPLE * agg.se
     sharpe = statistics.fmean(s.sharpe for s in seeds)
     min_positive = n - P4_LOSING_SEEDS_ALLOWED
     worst_dd = max(s.max_drawdown_pips for s in seeds)
-    holds = [s.median_time_in_position for s in seeds]
-    shortest = None if None in holds else min(h for h in holds if h is not None)
+    median_holds = [s.median_time_in_position for s in seeds]
+    shortest = (
+        None if None in median_holds else min(h for h in median_holds if h is not None)
+    )
     sd_bar = S3_MAX_SD_FRACTION * abs(agg.mean)
     return {
         "P1": Criterion(agg.mean > 0, agg.mean, 0.0, "mean net > 0"),
         "P2": Criterion(
-            excess > p2_bar, excess, p2_bar, "mean net - buy-and-hold net > 2 SE"
+            excess > p2_bar,
+            excess,
+            p2_bar,
+            f"mean net - buy-and-hold net > {P2_SE_MULTIPLE:g} SE",
         ),
         "P3": Criterion(sharpe > 0, sharpe, 0.0, "mean Sharpe > 0"),
         "P4": Criterion(
@@ -128,16 +133,22 @@ def criteria(
             "net > 0 on all seeds but at most one",
         ),
         "S1": Criterion(
-            worst_dd <= hold["max_drawdown_pips"],
+            worst_dd <= buy_and_hold["max_drawdown_pips"],
             worst_dd,
-            hold["max_drawdown_pips"],
+            buy_and_hold["max_drawdown_pips"],
             "max drawdown <= buy-and-hold's on every seed",
         ),
         "S2": Criterion(
             shortest is not None and shortest >= S2_MIN_MEDIAN_HOLD_BARS,
             shortest,
             S2_MIN_MEDIAN_HOLD_BARS,
-            "median Time in position at exits >= 6 Bars on every seed",
+            f"median Time in position at exits >= {S2_MIN_MEDIAN_HOLD_BARS} Bars "
+            "on every seed",
         ),
-        "S3": Criterion(agg.sd <= sd_bar, agg.sd, sd_bar, "SD of net <= 0.5 |mean|"),
+        "S3": Criterion(
+            agg.sd <= sd_bar,
+            agg.sd,
+            sd_bar,
+            f"SD of net <= {S3_MAX_SD_FRACTION:g} |mean|",
+        ),
     }

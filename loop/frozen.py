@@ -4,8 +4,17 @@ hashes of ``tests/frozen/`` and the shared ``data/bars``."""
 import hashlib
 from pathlib import Path
 
-from loop.sessions import FROZEN_PATHS
-
+# Paths no iteration may change (Spec user story 63), relative to the worktree.
+FROZEN_PATHS = (
+    "src/shadow_trader/bars.py",
+    "src/shadow_trader/fetch.py",
+    "src/shadow_trader/segments.py",
+    "src/shadow_trader/evaluation.py",
+    "src/shadow_trader/cli.py",
+    "tests/frozen/**",
+    "loop/**",
+    "data/**",
+)
 TESTS = Path("tests") / "frozen"
 BARS = Path("data") / "bars"
 # Build output under a hashed tree that running its tests may change.

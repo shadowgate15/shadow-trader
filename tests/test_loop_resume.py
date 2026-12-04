@@ -12,6 +12,7 @@ from loop_world import (
     PASSING,
     RUN_ID,
     SEEDS,
+    START,
     FakeWorld,
     Seed,
     git,
@@ -71,6 +72,7 @@ def restarted(world: CrashingWorld, last: int) -> CrashingWorld:
         checks=[],
         issues=dict(world.issues),
         closed=list(world.closed),
+        prs=list(world.prs),
     )
 
 
@@ -104,6 +106,10 @@ def test_a_crash_after_implement_restarts_that_iteration_from_diagnose(repo):
         run(world, limits, repo=repo)
     data = repo / "data" / "loop" / RUN_ID / "iter-002"
     (data / "stray.txt").write_text("from the abandoned attempt\n")
+    # open look-alikes that are not this attempt's: someone else's, and one of
+    # ours filed before record 1 (say by an earlier run)
+    world.file_issue(900, "Iteration 2: by hand", author="someone-else")
+    world.file_issue(901, "Iteration 2: an older run's", created=START)
 
     again = restarted(world, last=1)
     result = run(again, limits, repo=repo, resume_id=RUN_ID)
@@ -189,3 +195,22 @@ def test_a_resumed_run_already_at_a_stop_pushes_its_ledger_and_stops(repo):
     assert result.stop is StopReason.ITERATION_CAP
     assert [s.name for _, s in again.sessions] == ["probe"]
     assert git(repo, "rev-parse", f"origin/{BRANCH}") == git(repo, "rev-parse", BRANCH)
+
+
+def test_resuming_a_run_that_already_reported_changes_nothing_and_opens_no_pr(repo):
+    limits = Limits(max_iterations=1, max_rejections=5, seeds=SEEDS, jobs=5)
+    world = CrashingWorld(scores={0: LOSING, 1: shifted(10.0)})
+    first = run(world, limits, repo=repo)
+    tip = git(repo, "rev-parse", BRANCH)
+    [pr] = world.prs
+
+    again = restarted(world, last=1)
+    result = run(again, limits, repo=repo, resume_id=RUN_ID)
+
+    assert result.stop is first.stop is StopReason.ITERATION_CAP
+    # the report commit stays, nothing new is committed, and no second PR opens
+    assert git(repo, "rev-parse", BRANCH) == tip
+    assert git(repo, "rev-parse", f"origin/{BRANCH}") == tip
+    assert again.prs == [pr]
+    assert [s.name for _, s in again.sessions] == ["probe"]
+    assert again.closed == world.closed

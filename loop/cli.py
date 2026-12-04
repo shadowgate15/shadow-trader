@@ -11,9 +11,9 @@ from loop.orchestration import (
     Limits,
     PreflightError,
     ScoringError,
-    StopReason,
     run,
 )
+from loop.outcomes import verdict
 from loop.real_world import RealWorld
 from loop.world import World
 
@@ -90,13 +90,8 @@ def main(argv: Sequence[str] | None = None, world: World | None = None) -> int:
     except (PreflightError, ScoringError) as e:
         print(f"loop: {e}", file=sys.stderr)
         return 2
-    verdict = (
-        ""
-        if result.stop is StopReason.SUCCESS
-        else "; not achievable under current scope"
-    )
     print(
-        f"run {result.run_id} stopped: {result.stop.value}{verdict} ({result.branch})",
+        f"run {result.run_id} stopped: {verdict(result.stop)} ({result.branch})",
         file=sys.stderr,
     )
     return 0

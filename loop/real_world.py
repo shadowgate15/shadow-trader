@@ -174,12 +174,12 @@ class RealWorld:
         r = json.loads(done.stdout)
         return Issue(r["number"], r["url"], r["title"], r["body"])
 
-    def open_issues(self, title_prefix: str) -> list[Issue]:
+    def open_issues(self, title_prefix: str, since: datetime) -> list[Issue]:
         done = subprocess.run(
             [
-                *("gh", "issue", "list", "--state", "open"),
+                *("gh", "issue", "list", "--state", "open", "--author", "@me"),
                 *("--search", f'"{title_prefix}" in:title'),
-                *("--json", ISSUE_FIELDS, "--limit", "100"),
+                *("--json", f"{ISSUE_FIELDS},createdAt", "--limit", "100"),
             ],
             cwd=self.repo,
             capture_output=True,
@@ -190,6 +190,7 @@ class RealWorld:
             Issue(r["number"], r["url"], r["title"], r["body"])
             for r in json.loads(done.stdout)
             if r["title"].startswith(title_prefix)
+            and datetime.fromisoformat(r["createdAt"]) >= since
         ]
 
     def close_issue(self, number: int, comment: str, label: str) -> None:
@@ -203,6 +204,20 @@ class RealWorld:
             ["gh", "issue", "close", str(number), "--comment", comment],
         ):
             subprocess.run(argv, cwd=self.repo, check=True, capture_output=True)
+
+    def find_pr(self, branch: str) -> str | None:
+        done = subprocess.run(
+            [
+                *("gh", "pr", "list", "--head", branch, "--state", "all"),
+                *("--json", "url", "--limit", "1"),
+            ],
+            cwd=self.repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        found = json.loads(done.stdout)
+        return found[0]["url"] if found else None
 
     def open_draft_pr(self, branch: str, title: str, body_file: Path) -> str:
         done = subprocess.run(

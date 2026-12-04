@@ -4,7 +4,6 @@ It owns the protocol, the judgement, the stops and the Ledger. Every side
 effect except git goes through the :class:`~loop.world.World`.
 """
 
-import enum
 import math
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -14,6 +13,23 @@ from pathlib import Path
 
 from loop import frozen, git, ledger, proposal, report, resume, sessions
 from loop.judge import PROFITABLE, SAFE, SeedResult, aggregate, criteria, read_seed
+from loop.outcomes import (
+    BASELINE,
+    BELOW_THRESHOLD,
+    FAILED,
+    FROZEN_SNAPSHOT,
+    KEPT,
+    NO_FURTHER_CHANGE,
+    REJECTED,
+    REJECTIONS,
+    RUFF,
+    SESSION_ERROR,
+    TESTS,
+    TIMEOUT,
+    TRAIN_ERROR,
+    TY,
+    StopReason,
+)
 from loop.sessions import SessionResult
 from loop.world import World
 
@@ -32,29 +48,14 @@ class Limits:
     jobs: int
 
 
-class StopReason(enum.StrEnum):
-    """Why a run stopped. Anything but ``SUCCESS`` reads "not achievable under
-    current scope"."""
-
-    SUCCESS = "success"  # the Incumbent is Profitable and Safe
-    REJECTIONS = "consecutive_rejections"  # limits.max_rejections in a row
-    ITERATION_CAP = "iteration_cap"  # limits.max_iterations iterations run
-    NO_FURTHER_CHANGE = "no_further_change"  # diagnose proposed nothing
-
-
 # The checks after implement, in order. Each is named by the reason code its
 # failure rejects with (see World.run_check).
-CHECKS = ("tests", "ruff", "ty")
+CHECKS = (TESTS, RUFF, TY)
 
 # The frozen tests' check, run after CHECKS; its failure is frozen_snapshot.
 FROZEN_CHECK = "frozen"
-FROZEN_SNAPSHOT = "frozen_snapshot"
 # Scoring an iteration may take this many times the baseline's scoring time.
 SCORE_TIMEOUT_MULTIPLE = 2
-
-# A record's outcome besides the baseline's: ``kept``, ``rejected`` (only
-# below_threshold) or ``failed`` (every other reason code).
-KEPT, REJECTED, FAILED = "kept", "rejected", "failed"
 
 
 @dataclass(frozen=True)
@@ -161,9 +162,16 @@ def _baseline(world: World, run: _Run, limits: Limits, commit: str) -> dict:
     scored = _score(world, run, 0, limits)
     ended = world.now()
     seeds = [s for s, _ in scored]
-    hold = scored[0][1]
+    buy_and_hold = scored[0][1]
+    drifted = [s.seed for s, h in scored if h != buy_and_hold]
+    if drifted:
+        raise PreflightError(
+            "preflight failed: the baseline's buy-and-hold differs from seed "
+            f"{seeds[0].seed}'s on seeds {drifted}, so it can't guard later "
+            "iterations (it should not depend on the seed)"
+        )
     agg = aggregate(seeds)
-    crit = criteria(seeds, agg, hold)
+    crit = criteria(seeds, agg, buy_and_hold)
     return {
         "n": 0,
         "issue": None,
@@ -174,13 +182,13 @@ def _baseline(world: World, run: _Run, limits: Limits, commit: str) -> dict:
         "commit": commit,
         "seeds": [asdict(s) for s in seeds],
         "aggregate": {**asdict(agg), "delta": None, "threshold": None},
-        "outcome": "baseline",
+        "outcome": BASELINE,
         "reason": None,
         "detail": None,
         "criteria": {k: asdict(c) for k, c in crit.items()},
         "profitable": all(crit[k].passed for k in PROFITABLE),
         "safe": all(crit[k].passed for k in SAFE),
-        "buy_and_hold": hold,
+        "buy_and_hold": buy_and_hold,
         "frozen_tests_hash": frozen.tree_hash(run.worktree / frozen.TESTS),
         "bars_hash": frozen.tree_hash(run.repo / frozen.BARS),
         "wall_time": {"score": (ended - started).total_seconds()},
@@ -218,7 +226,7 @@ class _Iteration:
     def __init__(
         self, world: World, run: _Run, limits: Limits, records: list[dict]
     ) -> None:
-        self.world, self.this, self.limits = world, run, limits
+        self.world, self.loop_run, self.limits = world, run, limits
         self.n = records[-1]["n"] + 1
         self.baseline = records[0]
         self.incumbent = ledger.incumbent(records)
@@ -268,7 +276,7 @@ class _Iteration:
 
     def _session(self, session: sessions.Session) -> SessionResult:
         started = self.world.now()
-        result = self.world.run_session(self.this.worktree, session)
+        result = self.world.run_session(self.loop_run.worktree, session)
         seconds = (self.world.now() - started).total_seconds()
         self.record["wall_time"][session.name] = seconds
         self.record["sessions"].append(result.ledger(session.name, seconds))
@@ -281,13 +289,13 @@ class _Iteration:
     def _diagnose(self) -> None:
         self.dir.mkdir(parents=True, exist_ok=True)
         log = self.dir / "diagnose.json"
-        out = self._session(sessions.diagnose(self.n, self.this.run_id, log))
+        out = self._session(sessions.diagnose(self.n, self.loop_run.run_id, log))
         o = out.structured_output or {}
         if o.get("no_further_change") is True:
-            raise _Reject("no_further_change", str(o.get("reason") or "no reason"))
+            raise _Reject(NO_FURTHER_CHANGE, str(o.get("reason") or "no reason"))
         number = o.get("issue")
         if not isinstance(number, int) or isinstance(number, bool):
-            raise _Reject("session_error", "diagnose returned no issue number")
+            raise _Reject(SESSION_ERROR, "diagnose returned no issue number")
         issue = self.world.read_issue(number)
         if issue is not None:
             self.issue = issue
@@ -300,17 +308,17 @@ class _Iteration:
         problems = proposal.problems(issue, self.n)
         if problems:
             detail = f"issue #{number} is not a valid Proposal: " + "; ".join(problems)
-            raise _Reject("session_error", detail)
+            raise _Reject(SESSION_ERROR, detail)
 
     def _implement(self) -> None:
         assert self.issue is not None
         log = self.dir / "implement.json"
         self._session(sessions.implement(self.issue.number, log))
-        wt = self.this.worktree
+        wt = self.loop_run.worktree
         if not git.commits_since(wt, self.head):
-            raise _Reject("session_error", "implement made no commit")
+            raise _Reject(SESSION_ERROR, "implement made no commit")
         if not git.is_clean(wt):
-            raise _Reject("session_error", "implement left the tree dirty")
+            raise _Reject(SESSION_ERROR, "implement left the tree dirty")
         self.record["commit"] = git.rev(wt)
         touched = [p for p in git.touched_paths(wt, self.head) if frozen.is_frozen(p)]
         if touched:
@@ -322,7 +330,7 @@ class _Iteration:
         try:
             for check in CHECKS:
                 log = self.dir / f"check-{check}.log"
-                if not self.world.run_check(self.this.worktree, check, log):
+                if not self.world.run_check(self.loop_run.worktree, check, log):
                     raise _Reject(check, f"`{check}` failed; see {log}")
             self._frozen_checks()
         finally:
@@ -331,13 +339,14 @@ class _Iteration:
 
     def _frozen_checks(self) -> None:
         """The frozen tests are as at baseline and pass, and so are the Bars."""
-        wt = self.this.worktree
+        wt = self.loop_run.worktree
         if frozen.tree_hash(wt / frozen.TESTS) != self.baseline["frozen_tests_hash"]:
             raise _Reject(FROZEN_SNAPSHOT, f"`{frozen.TESTS}` changed since baseline")
         log = self.dir / f"check-{FROZEN_CHECK}.log"
         if not self.world.run_check(wt, FROZEN_CHECK, log):
             raise _Reject(FROZEN_SNAPSHOT, f"the frozen tests failed; see {log}")
-        if frozen.tree_hash(self.this.repo / frozen.BARS) != self.baseline["bars_hash"]:
+        bars = self.loop_run.repo / frozen.BARS
+        if frozen.tree_hash(bars) != self.baseline["bars_hash"]:
             raise _Reject(FROZEN_SNAPSHOT, f"`{frozen.BARS}` changed since baseline")
 
     def _score(self) -> list[tuple[SeedResult, dict]]:
@@ -347,17 +356,17 @@ class _Iteration:
         _say(f"iteration {self.n}: scoring on seeds {list(self.limits.seeds)}")
         failed: ScoringError | None = None
         try:
-            scored = _score(self.world, self.this, self.n, self.limits, deadline)
+            scored = _score(self.world, self.loop_run, self.n, self.limits, deadline)
         except ScoringError as e:
             failed = e
         seconds = (self.world.now() - started).total_seconds()
         self.record["wall_time"]["score"] = seconds
         if seconds > cap:
-            raise _Reject("timeout", f"scoring took {seconds:,.0f}s, over {cap:,.0f}s")
+            raise _Reject(TIMEOUT, f"scoring took {seconds:,.0f}s, over {cap:,.0f}s")
         if failed is not None:
-            raise _Reject("train_error", str(failed)) from failed
-        hold = self.baseline["buy_and_hold"]
-        drifted = [s.seed for s, h in scored if h != hold]
+            raise _Reject(TRAIN_ERROR, str(failed)) from failed
+        buy_and_hold = self.baseline["buy_and_hold"]
+        drifted = [s.seed for s, h in scored if h != buy_and_hold]
         if drifted:
             detail = f"buy-and-hold differs from the baseline's on seeds {drifted}"
             raise _Reject(FROZEN_SNAPSHOT, detail)
@@ -381,17 +390,17 @@ class _Iteration:
         if delta > threshold:
             r["outcome"] = KEPT
         else:
-            r["outcome"], r["reason"] = REJECTED, "below_threshold"
+            r["outcome"], r["reason"] = REJECTED, BELOW_THRESHOLD
             r["detail"] = f"delta {delta:,.1f} is not above {threshold:,.1f}"
 
     def _reset(self) -> None:
         """Keep any new code under the iteration's ref, then put the branch back
         at its pre-iteration HEAD."""
-        wt = self.this.worktree
+        wt = self.loop_run.worktree
         if git.commits_since(wt, self.head):
             commit = git.rev(wt)
             self.record["commit"] = commit
-            git.set_ref(wt, self.this.ref(self.n), commit)
+            git.set_ref(wt, self.loop_run.ref(self.n), commit)
         git.reset_hard(wt, self.head)
 
     def _where(self) -> str:
@@ -399,14 +408,14 @@ class _Iteration:
         if commit is None:
             return "no commit"
         if self.record["outcome"] == KEPT:
-            return f"kept on `{self.this.branch}` at {commit}"
-        return f"not kept; the code is under `{self.this.ref(self.n)}` at {commit}"
+            return f"kept on `{self.loop_run.branch}` at {commit}"
+        return f"not kept; the code is under `{self.loop_run.ref(self.n)}` at {commit}"
 
 
 def _rejection_streak(records: list[dict]) -> int:
     streak = 0
     for r in reversed(records):
-        if r["outcome"] not in (REJECTED, FAILED):
+        if r["outcome"] not in REJECTIONS:
             break
         streak += 1
     return streak
@@ -419,7 +428,7 @@ def stop_reason(records: list[dict], limits: Limits) -> StopReason | None:
     if inc["profitable"] and inc["safe"]:
         return StopReason.SUCCESS
     last = records[-1]
-    if last["reason"] == "no_further_change":
+    if last["reason"] == NO_FURTHER_CHANGE:
         return StopReason.NO_FURTHER_CHANGE
     if _rejection_streak(records) >= limits.max_rejections:
         return StopReason.REJECTIONS
@@ -443,12 +452,19 @@ def _prune(run: _Run, records: list[dict]) -> None:
 
 def _report(world: World, run: _Run, records: list[dict], stop: StopReason) -> None:
     """Commit and push ``loop/report.md``, then open the run's one draft PR with
-    the report as its body. The PR is never merged here."""
+    the report as its body. The PR is never merged here.
+
+    Idempotent, so resuming a run that already reported changes nothing: an
+    unchanged report is not committed again, and no second PR is opened.
+    """
     path = report.write(run.worktree, records, run.run_id, stop.value)
-    git.commit(run.worktree, [path], "loop: final report")
+    if not git.is_clean(run.worktree):
+        git.commit(run.worktree, [path], "loop: final report")
     git.push(run.worktree, run.branch)
-    title = report.title(run.run_id, stop.value)
-    url = world.open_draft_pr(run.branch, title, run.worktree / path)
+    url = world.find_pr(run.branch)
+    if url is None:
+        title = report.title(run.run_id, stop.value)
+        url = world.open_draft_pr(run.branch, title, run.worktree / path)
     _say(f"draft PR: {url}")
 
 

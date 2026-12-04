@@ -13,6 +13,8 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from loop import outcomes
+from loop.frozen import FROZEN_PATHS
 from loop.proposal import SECTIONS as PROPOSAL_SECTIONS
 
 MODEL = "claude-opus-5-5"
@@ -25,18 +27,6 @@ IMPLEMENT_TURNS, IMPLEMENT_USD, IMPLEMENT_SECONDS = 150, 15.0, 60 * 60
 SCRATCH = ".loop-scratch"
 SUCCESS = "success"
 TIMEOUT = "timeout"  # the script's own subtype: the session ran past its timeout
-
-# Paths no iteration may change (Spec user story 63), relative to the worktree.
-FROZEN_PATHS = (
-    "src/shadow_trader/bars.py",
-    "src/shadow_trader/fetch.py",
-    "src/shadow_trader/segments.py",
-    "src/shadow_trader/evaluation.py",
-    "src/shadow_trader/cli.py",
-    "tests/frozen/**",
-    "loop/**",
-    "data/**",
-)
 
 
 def _bash(*commands: str) -> tuple[str, ...]:
@@ -180,7 +170,7 @@ class SessionResult:
     @property
     def reason(self) -> str:
         """The reason code a non-success result rejects its iteration with."""
-        return "timeout" if self.subtype == TIMEOUT else "session_error"
+        return outcomes.TIMEOUT if self.subtype == TIMEOUT else outcomes.SESSION_ERROR
 
     def ledger(self, name: str, seconds: float) -> dict:
         return {
@@ -248,6 +238,7 @@ def deny_won(result: SessionResult) -> bool:
 
 def diagnose_prompt(n: int, run_id: str) -> str:
     sections = "; ".join(f'"## {s}"' for s in PROPOSAL_SECTIONS)
+    frozen = ", ".join(f"`{p}`" for p in FROZEN_PATHS)
     return f"""\
 You are the diagnose session of iteration {n} of evaluate-change loop run \
 {run_id}. Nobody is watching: never ask a question, and finish within your \
@@ -272,8 +263,7 @@ persistence, minimum holds, masking or cooldowns.
 - Don't repeat an earlier iteration's change unless you have new evidence, and \
 say what it is.
 - Don't change History, the Split, the Spread cost rule, the Baselines or \
-scoring (`bars.py`, `fetch.py`, `segments.py`, `evaluation.py`, `cli.py`, \
-`tests/frozen/`, `loop/`, `data/` are frozen).
+scoring. These paths are frozen: {frozen}.
 - You may run probes of about 10 CPU-minutes in total with `uv run python`, \
 scored on the validation period only. Never train or score a new \
 Configuration on test, and never run `shadow-trader train`, `evaluate` or \

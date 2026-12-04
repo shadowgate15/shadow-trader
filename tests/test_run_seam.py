@@ -1,4 +1,9 @@
-"""The per-run seam: ``train``/``evaluate`` take ``--seed`` and ``--out``."""
+"""The per-run seam: ``train``/``evaluate`` take ``--seed`` and ``--out``.
+
+Evaluate's side of the seam (outputs under ``--out``, the Agent loaded from
+there, the random Baseline fixed across seeds) is pinned in
+``tests/frozen/test_evaluate_seam.py``; what needs a trained Agent stays here.
+"""
 
 import json
 
@@ -49,16 +54,6 @@ def trained(tiny, seed=7, name="run"):
     out = tiny / name
     cli.main(["train", "--seed", str(seed), "--out", str(out)])
     return out
-
-
-def test_evaluate_out_loads_the_agent_there_and_writes_every_output_there(tiny, capsys):
-    out = trained(tiny)
-    capsys.readouterr()
-    cli.main(["evaluate", "--seed", "7", "--out", str(out)])
-    stdout = capsys.readouterr().out
-    assert {p.name for p in out.iterdir()} >= EVALUATE_OUTPUTS
-    assert not (tiny / "model").exists()
-    assert "VERDICT" in stdout
 
 
 SCORE_KEYS = {
@@ -150,15 +145,6 @@ def test_results_json_holds_every_field_and_agrees_with_the_printed_report(
     assert expected in stdout
     assert all(f"  - {reason}" in stdout for reason in v["reasons"])
     assert v["passed"] or v["reasons"]
-
-
-def test_the_random_baseline_ignores_the_agents_seed(tiny, capsys):
-    out = trained(tiny, seed=7)
-    a, _ = evaluated(tiny, capsys, seed=7, out=out)
-    b, _ = evaluated(tiny, capsys, seed=8, out=out)
-    assert (a["seed"], b["seed"]) == (7, 8)
-    assert a["random_baseline"] == b["random_baseline"]
-    assert a["random_baseline"]["seed"] == config.SEED
 
 
 def test_no_flags_writes_under_data_model_with_the_configured_seed(tiny, capsys):
