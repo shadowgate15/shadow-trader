@@ -39,6 +39,11 @@ Spread cost and are flattened the same way.
   on flat, so ``c = 1`` cannot occur (an Agent's count is 0 or at least 2).
   Draw ``d`` is seeded with ``[config.SEED, d]``, so the verdict reproduces.
 
+Behavioural measures. Every :class:`Score` carries (a), (b) and (c) over the
+roll's decided Position changes (the final flatten is never one), with or
+without a trace; see :func:`behaviour`. Day one is the first ``DAY_ONE``
+decision Bars after Warm-up.
+
 Verdict. See :func:`verdict`: strictly greater on net return and Sharpe against
 both Baselines, plus at least one Position change.
 """
@@ -54,13 +59,7 @@ import pyarrow.parquet as pq
 from stable_baselines3 import PPO
 
 from shadow_trader import config, training, viewer
-from shadow_trader.env import (
-    PIP,
-    POSITION_NAMES,
-    POSITIONS,
-    TIME_IN_POSITION_SLOT,
-    TradingEnv,
-)
+from shadow_trader.env import PIP, POSITION_NAMES, POSITIONS, TradingEnv
 
 Policy = Callable[[np.ndarray], int]
 
@@ -77,10 +76,21 @@ class Metrics:
 
 
 @dataclass(frozen=True)
+class Behaviour:
+    """Behavioural measures over a roll's decided Position changes (never the
+    final flatten); see :func:`behaviour`. None means empty, not zero."""
+
+    segments_after_day_one: int = 0  # (a)
+    share_after_day_one: float | None = None  # (b)
+    median_time_in_position: float | None = None  # (c)
+
+
+@dataclass(frozen=True)
 class Score:
     metrics: Metrics
     position_changes: tuple[int, ...]  # per scored Segment, final flatten included
     cost_pips: float = 0.0  # total Spread cost paid, final flatten included
+    behaviour: Behaviour = Behaviour()
     # the per-Bar trace, when :func:`score` was given the Bars' times
     trace: pa.Table | None = field(default=None, compare=False, repr=False)
 
@@ -107,6 +117,37 @@ def compute_metrics(rewards: Sequence[np.ndarray], notional: float) -> Metrics:
     to_pct = PIP / notional * 100
     return Metrics(
         net, net * to_pct, sharpe, drawdown, drawdown * to_pct, len(pips), len(rewards)
+    )
+
+
+DAY_ONE = config.EPISODE_LENGTH  # decision Bars after Warm-up that make day one
+
+
+@dataclass(frozen=True)
+class Decided:
+    """One decided Position change: its decision index within the Segment
+    (0 = the first Action after Warm-up) and, for a change out of long or
+    short, the raw Time in position at that decision (None out of flat)."""
+
+    index: int
+    time_in_position: int | None
+
+
+def behaviour(decided: Sequence[Sequence[Decided]]) -> Behaviour:
+    """Measures (a), (b), (c) from each scored Segment's decided changes.
+
+    (a) Segments with a decided change at decision index ``DAY_ONE`` or later;
+    (b) the share of decided changes there, None with no decided change;
+    (c) the median Time in position at decided changes out of long or short,
+    pooled across Segments, None when there are none.
+    """
+    every = [d for seg in decided for d in seg]
+    late = [d for d in every if d.index >= DAY_ONE]
+    exits = [d.time_in_position for d in every if d.time_in_position is not None]
+    return Behaviour(
+        sum(any(d.index >= DAY_ONE for d in seg) for seg in decided),
+        len(late) / len(every) if every else None,
+        float(np.median(exits)) if exits else None,
     )
 
 
@@ -141,7 +182,8 @@ class _Trace:
     into the last Action row's ``reward`` and ``cost_charged``, as
     :func:`score` books it, so the columns reconcile with the :class:`Score`.
     ``bar_spread_cost`` is the Bar's Spread cost (``env.cost_pips``) and
-    ``time_in_position`` the Observation's, both as seen at the decision.
+    ``time_in_position`` the environment's raw count (``env.time_in_position``),
+    both as seen at the decision.
     """
 
     def __init__(self, env: TradingEnv, times: Sequence[datetime]) -> None:
@@ -169,8 +211,8 @@ class _Trace:
         for bar in range(first, self._bar):
             self._row(bar, None, None)
 
-    def decide(self, obs: np.ndarray, action: int) -> None:
-        self._row(self._bar, action, int(obs[TIME_IN_POSITION_SLOT]))
+    def decide(self, action: int) -> None:
+        self._row(self._bar, action, self._env.time_in_position)
         self._bar += 1
 
     def earn(self, reward: float, cost: float) -> None:
@@ -195,7 +237,7 @@ class _NoTrace(_Trace):
     def warm_up(self, segment: int, first: int) -> None:
         pass
 
-    def decide(self, obs: np.ndarray, action: int) -> None:
+    def decide(self, action: int) -> None:
         pass
 
     def earn(self, reward: float, cost: float) -> None:
@@ -217,6 +259,7 @@ def score(
     :attr:`Score.trace` of the roll is recorded too; see :class:`_Trace`.
     """
     rewards, changes, notional, cost = [], [], None, 0.0
+    decided: list[list[Decided]] = []
     trace = _NoTrace() if times is None else _Trace(env, times)
     for i, (first, stop) in enumerate(env.segments):
         if stop - first < env.window_size + 2:
@@ -224,9 +267,18 @@ def score(
         obs, _ = env.reset(options={"segment": i})
         trace.warm_up(i, first)
         rs, held, truncated = [], [0.0], False
+        decided.append([])
         while not truncated:
             action = int(policy(obs))
-            trace.decide(obs, action)
+            if POSITIONS[action] != held[-1]:
+                leaves_long_or_short = held[-1] != 0.0
+                decided[-1].append(
+                    Decided(
+                        len(rs),
+                        env.time_in_position if leaves_long_or_short else None,
+                    )
+                )
+            trace.decide(action)
             obs, reward, _, truncated, info = env.step(action)
             rs.append(reward)
             cost += info["cost"]
@@ -245,6 +297,7 @@ def score(
         compute_metrics(rewards, notional or 1.0),
         tuple(changes),
         cost,
+        behaviour(decided),
         trace.table(),
     )
 
@@ -380,6 +433,23 @@ def _mean_metrics(scores: Sequence[Score]) -> Metrics:
     )
 
 
+EMPTY = "\u2013"  # an en dash: how an empty measure prints
+
+
+def _measure_lines(s: Score) -> list[tuple[str, str]]:
+    """(a), (b) and (c) of ``s`` as labelled text, ``EMPTY`` when undefined."""
+    b = s.behaviour
+    share, median = b.share_after_day_one, b.median_time_in_position
+    return [
+        ("Segments with a change after day one", str(b.segments_after_day_one)),
+        ("share of changes after day one", EMPTY if share is None else f"{share:.1%}"),
+        (
+            "median Time in position at changes out of long/short (Bars)",
+            EMPTY if median is None else f"{median:g}",
+        ),
+    ]
+
+
 def _say(text: str = "") -> None:
     print(text, flush=True)
 
@@ -456,6 +526,10 @@ def run() -> None:
         per = cost / n if n else 0.0
         _say(f"{name:14}{gross:18.4f}{cost:18.4f}{per:18.4f}")
     _say("gross = net + Spread cost: the Positions' P&L on Mid before any cost")
+    _say()
+    _say("Agent behaviour (decided changes; the final flatten is not one):")
+    for label, value in _measure_lines(agent):
+        _say(f"  {label}: {value}")
     _say()
     _say(
         f"random Baseline: {len(draws)} seeded draws, turnover matched per Segment; "

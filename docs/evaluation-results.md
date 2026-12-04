@@ -13,6 +13,7 @@ Results are grouped by cost regime. A regime is defined by the cost rule and by 
 | Fixed 1.0 pip (historical) | Fixed 1.0 pip per Position change | None | 289 | `4b214c0`, `b17f473` |
 | Spread cost | `max(close Spread of Bar t, 1.0 pip)` per Position change, half charged per unit (#195) | Cost scalar, second after Position | 290 | `0d0eb5b` |
 | Spread cost, Time in position | Same as Spread cost | Cost scalar, second after Position; Time in position, third (#202) | 291 | `0c54efc` |
+| Spread cost, scaled Time in position | Same as Spread cost | Cost scalar, second after Position; Time in position, third, capped at one Episode's length and compressed to between 0 and 1 (#233) | 291 | `5f92c59` |
 
 Buy-and-hold is listed once per regime, since its cost differs between regimes. It is identical across every entry within a regime. The Time in position regime shares the Spread cost rule, so its buy-and-hold matches the Spread cost regime's; the Observation differs, so the Agent rows are still not comparable across the two.
 
@@ -29,6 +30,16 @@ Buy-and-hold is listed once per regime, since its cost differs between regimes. 
 ## Summary
 
 Net and drawdown in pips; Sharpe is per-Bar, un-annualised. Random is the mean of 20 turnover-matched draws.
+
+### Scaled Time in position regime: `max(close Spread, 1.0 pip)`, Agent observes the cost scalar and capped, scaled Time in position
+
+| Commit | Change | Cost rule | Checkpoint | Agent net | Agent Sharpe | Agent max DD | Position changes | Random net | Random Sharpe | Verdict |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `5f92c59` | Capped, scaled Time in position (#233) | `max(close Spread, 1.0 pip)`, Spread view, scaled Time in position | 716,800 | -11,668.05 | -0.0653 | 11,674.80 | 21,987 | -15,070.43 | -0.0783 | FAIL |
+
+Buy-and-hold under this regime: net -81.90 pips (-0.74%), Sharpe -0.0004, max drawdown 843.20 pips (7.64%).
+
+Behavioural bar (validation, against `0c54efc`): **not met**. (a) and (b) improved clearly; the (c) ≥ 12 veto tripped ((c) = 1).
 
 ### Time in position regime: `max(close Spread, 1.0 pip)`, Agent observes the cost scalar and Time in position
 
@@ -56,6 +67,54 @@ Cost rule: fixed 1.0 pip per Position change. The Agent had no Spread view (Obse
 | `b17f473` | Checkpoints (#159) | Fixed 1.0 pip, no Spread view | 102,400 | -8,477.45 | -0.0658 | 8,493.10 | 16,091 | -10,618.69 | -0.0553 | FAIL |
 
 Buy-and-hold under this regime, same in both: net -20.15 pips (-0.18%), Sharpe -0.0001, max drawdown 843.20 pips (7.64%).
+
+## Scaled Time in position regime entries
+
+## `5f92c59`: Capped, scaled Time in position (#233)
+
+Regime: `max(close Spread of Bar t, 1.0 pip)` per Position change, Agent observes the cost scalar and Time in position as `log1p(min(t, 288)) / log1p(288)` (capped at one Episode's length, compressed to between 0 and 1). Observation size 291. Not comparable like-for-like with `0c54efc`: the Observation differs.
+
+Tip of the spec #233 branch (PR #238). The transform is switched on at `61226d5`; `5f92c59` adds only review renames, with no behavioural change.
+
+| | net (pips) | net (% notional) | Sharpe | max DD (pips) | max DD (%) |
+|---|---|---|---|---|---|
+| Agent | -11,668.05 | -105.75 | -0.0653 | 11,674.80 | 105.81 |
+| buy-and-hold | -81.90 | -0.74 | -0.0004 | 843.20 | 7.64 |
+| random (mean) | -15,070.43 | -136.59 | -0.0783 | 15,098.41 | 136.84 |
+
+| | gross (pips) | Spread cost (pips) | cost / change |
+|---|---|---|---|
+| Agent | 550.60 | 12,218.65 | 0.5557 |
+| buy-and-hold | 47.85 | 129.75 | 0.9540 |
+| random (mean) | 79.15 | 15,149.58 | 0.6890 |
+
+- Selected Checkpoint: 716,800 steps. Validation there: net -13,340.35 pips, Sharpe -0.0461, 28,516 Position changes. The final Checkpoint (1,001,472) scored net -14,929.45 pips, Sharpe -0.0487, 29,034 changes on validation.
+- Agent Position changes on test: 21,987.
+- Agent beats 100% of random draws on net return and 100% on Sharpe.
+- Verdict (test, for the record only; not this change's bar): **FAIL**. Net return not above buy-and-hold (-11,668.05 vs -81.90 pips); Sharpe not above buy-and-hold (-0.0653 vs -0.0004).
+- Gross P&L is positive (550.60 pips) and cost (12,218.65 pips) swamps it.
+
+### Behavioural measures (the bar for this change)
+
+Fixed in advance by #230: on **validation**, (a), (b) and (c) must each clearly improve on `0c54efc`'s values (see [its entry](#validation-behavioural-measures-for-the-selected-checkpoint-235)), and (c) ≥ 12 Bars is a veto. (c) is the raw Time in position at the decision that leaves a long or short, so 0 means an exit on the decision right after entering. Net pips, Sharpe and in-market share are context only.
+
+| Measure (validation) | `0c54efc` baseline | `5f92c59` (716,800) | Clearly improved? |
+|---|---|---|---|
+| (a) Segments with a decided Position change after day one | 0 (of 68) | 68 (of 68) | Yes |
+| (b) Share of decided Position changes after day one | 0% | 79.5% | Yes |
+| (c) Median Time in position at decided changes out of long or short | 0 | 1 | Barely; below the veto |
+
+- **(c) veto: tripped.** 1 < 12. The bar is **not met**.
+- The result holds across the run, not just at the selected Checkpoint: all 20 Checkpoints have (a) = 68, (b) between 78.8% and 80.8%, and (c) of 0 or 1, with 27,075 to 33,197 validation Position changes each.
+- Test, for the record: (a) 68 (of 68), (b) 80.9%, (c) 1.
+- Hypothesis: with the dormancy gate removed, flat stops being absorbing, so (a) and (b) rise clearly above `0c54efc`. **Confirmed**: trading now spreads across every Segment rather than clustering at week open.
+- Expected risk: the overtrading underneath the gate (about 11.5k validation changes, median hold of 1 Bar with the gate held open) may trip the (c) veto. **Realised**: about 28.5k validation changes, (c) = 1. Per the spec, this is recorded as the outcome; no fix is added in this change. Training-time overtrading (entropy coefficient, cost awareness) is the expected next effort.
+
+### Provenance
+
+- Fresh `uv run shadow-trader train`, then `uv run shadow-trader evaluate`, at `5f92c59`, run by Claude on the user's machine on 2026-12-04. The tree was clean apart from an untracked `data` symlink to the main checkout's `data/`.
+- The `0c54efc` artefacts were copied to `data/model-0c54efc/` before training overwrote `data/model/`.
+- Motivated by reading the `0c54efc` test trace (`data/model/test_trace.parquet`), which spends the test period for choosing (limitation 6). Every diagnosis since (#228) used validation only. The test verdict is recorded once but is not the bar (one seed; limitations 7-9).
 
 ## Time in position regime entries
 
@@ -86,6 +145,42 @@ Merge of PR #206.
 - The selected Checkpoint is a single noisy validation maximum (limitations 7-9), and the last Checkpoint of the same run traded 28,373 times on validation, so the run's behaviour varies widely across Checkpoints.
 - The Agent traded far less than at `0d0eb5b` (77 vs 20,885 Position changes on test). Time in position is the only behavioural change between the two commits (`790138f` only adds reporting; net at `0d0eb5b` reproduces exactly), so the difference is the input's effect plus run-to-run variance. One seed cannot separate the two (limitations 7-8).
 - Same cost rule and Spread view as `0d0eb5b`. It is listed as its own regime only because the Observation differs, per the regime definition above.
+
+### Validation behavioural measures for the selected Checkpoint (#235)
+
+The baseline for the scaled Time in position change (#233). Measured on the **validation** period for the selected Checkpoint (102,400 steps), with the raw-count Observation this model was trained on. The measures are those of `evaluation.behaviour` (#234), over decided Position changes only (never the final flatten); day one is the first 288 decision Bars after Warm-up.
+
+| Measure | Value |
+|---|---|
+| (a) Segments with a decided Position change after day one | 0 (of 68) |
+| (b) Share of decided Position changes after day one | 0.0 (0%) |
+| (c) Median Time in position at decided changes out of long or short | 0 Bars |
+
+- (c) is the raw Time in position at the decision that leaves a long or short, uncapped and unscaled, per decision #230 (a long or short's length is its Time in position at the change that ends it). A value of 0 means the Agent exited on the decision right after entering. The (c) ≥ 12 veto applies to this raw value. The diagnosis's predicted median of 1 Bar counts the same exits differently (Bars in the Position rather than Time in position at the exit), so it agrees with 0.
+- Same roll reproduces the recorded validation numbers for this Checkpoint exactly: net -76.50 pips, Sharpe -0.0044, 231 Position changes (as in `learning_curve.csv` and above).
+- Provenance: model `data/model/ppo_eurusd_best.zip` from the `0c54efc` run (saved 2026-11-13, Checkpoint 102,400, unchanged: SHA-1 `52b1a75be5d293ae208a4b503c48580ddb6b9087` before and after). Scored with the code at `5d48a37` (the #234 measure reporting; Observation still raw-count), on 2026-12-04. Not retrained; the test period was not touched and nothing under `data/` was written. The snippet replicates training's Checkpoint scoring (`training._CheckpointCallback._score`), run with `uv run python <script>`. It is shown as run at `5d48a37`; the measures are now `result.behaviour`, and (c) is `median_time_in_position`:
+
+  ```python
+  import numpy as np
+  from stable_baselines3 import PPO
+
+  from shadow_trader import config, evaluation, training
+
+  market = training.load_market()
+  model = PPO.load(training.best_model_path(), device=config.DEVICE)
+  env = market.make_env(market.structure.split.validation)
+
+
+  def policy(obs: np.ndarray) -> int:
+      action, _ = model.predict(obs, deterministic=True)
+      return int(action)
+
+
+  result = evaluation.score(env, policy)
+  print(
+      result.segments_after_day_one, result.share_after_day_one, result.median_hold_bars
+  )
+  ```
 
 ## Spread cost regime entries
 

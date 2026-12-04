@@ -16,8 +16,10 @@ log returns (N), close log returns (N), then F Feature blocks of N]``. The Sprea
 cost is the decision Bar's effective cost in plain pips (``max(close Spread,
 floor)``): no clipping, transform or scale, and no Window of past costs. Time in
 position is the plain count of Bars since the last Position change as of the
-decision Bar (flat included; a direct reversal resets it; 0 at ``reset``):
-uncapped and unscaled, so it can far exceed an Episode's 288 Bars. Every block
+decision Bar (flat included; a direct reversal resets it; 0 at ``reset``),
+capped at the Episode length ``L`` and compressed to [0, 1] as
+``log1p(min(t, L)) / log1p(L)``: a fixed function, no running statistics. The
+raw count (``time_in_position``) stays uncapped for traces and measures. Every block
 runs oldest Bar to newest. Feature ``k`` at Window position ``j`` is that
 Feature evaluated at Bar ``t - N + 1 + j``, so raw and Feature blocks line up
 Bar for Bar. Feature blocks follow ``FAMILIES`` order, ascending horizon within
@@ -254,8 +256,9 @@ class TradingEnv(gym.Env):
         #   (slot 1), so indicative-quote zeros and crossings never reach the
         #   Agent.
         # - Time in position (slot 2, TIME_IN_POSITION_SLOT) is the one
-        #   Position-history quantity: raw Bar count, deliberately uncapped
-        #   and unscaled.
+        #   Position-history quantity: the raw Bar count capped at one
+        #   Episode's length and compressed to [0, 1] by log1p, so a day flat
+        #   and a week flat look the same.
         # Layout: Position, Spread cost, Time in position, the high, low, close blocks
         # (channel-major), then the Feature blocks in FAMILIES order.
         t, n = self._bar, self.window_size
@@ -263,11 +266,15 @@ class TradingEnv(gym.Env):
         features = self._features[t - n + 1 : t + 1]  # (n, F)
         return np.concatenate(
             [
-                [self._position, self.cost_pips[t], self._time_in_position],
+                [self._position, self.cost_pips[t], self._scaled_time_in_position()],
                 window.T.ravel(),
                 features.T.ravel(),
             ]
         ).astype(np.float32)
+
+    def _scaled_time_in_position(self) -> float:
+        cap = self.episode_length
+        return math.log1p(min(self._time_in_position, cap)) / math.log1p(cap)
 
     def reset(
         self,
@@ -297,6 +304,12 @@ class TradingEnv(gym.Env):
         self._position = 0.0
         self._time_in_position = 0
         return self._observation(), {"bar": self._bar}
+
+    @property
+    def time_in_position(self) -> int:
+        """The raw Time in position at the current decision Bar: Bars since the
+        last Position change, uncapped. What the Agent observes may differ."""
+        return self._time_in_position
 
     def flatten_cost(self) -> float:
         """Pips to close the current Position at the current Bar's Spread cost."""

@@ -8,10 +8,10 @@ step; ``evaluate`` calls it too and builds its environment with
 import csv
 import math
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, fields, replace
+from dataclasses import asdict, astuple, dataclass, field, fields, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pyarrow.parquet as pq
@@ -20,6 +20,9 @@ from stable_baselines3.common.callbacks import BaseCallback
 
 from shadow_trader import bars, config, plotting, segments
 from shadow_trader.env import TradingEnv
+
+if TYPE_CHECKING:
+    from shadow_trader.evaluation import Behaviour
 
 
 @dataclass(frozen=True)
@@ -79,6 +82,13 @@ def test_viewer_path() -> Path:
     return config.DATA_DIR / "model" / "test_viewer.html"
 
 
+def _no_behaviour() -> "Behaviour":
+    """The empty measures: an unscored Checkpoint's default."""
+    from shadow_trader import evaluation
+
+    return evaluation.Behaviour()
+
+
 @dataclass(frozen=True)
 class Checkpoint:
     """The deterministic Agent scored on the validation Period mid-training."""
@@ -87,6 +97,8 @@ class Checkpoint:
     metrics: Any  # evaluation.Metrics
     position_changes: int
     selected: bool = False
+    # Behavioural measures (a), (b), (c) of the validation Score.
+    behaviour: "Behaviour" = field(default_factory=_no_behaviour)
 
     @property
     def eligible(self) -> bool:
@@ -149,7 +161,7 @@ class _CheckpointCallback(BaseCallback):
         result = evaluation.score(self._env, policy)
         m = result.metrics
         changes = sum(result.position_changes)
-        checkpoint = Checkpoint(timestep, m, changes)
+        checkpoint = Checkpoint(timestep, m, changes, behaviour=result.behaviour)
         self.checkpoints.append(checkpoint)
         # Strictly greater replaces, so ties keep the earliest.
         is_best = checkpoint.eligible and (
@@ -223,10 +235,13 @@ def write_learning_curve(checkpoints: list[Checkpoint], path: Path) -> None:
     from shadow_trader import evaluation
 
     metric_cols = [f.name for f in fields(evaluation.Metrics)]
+    measure_cols = [f.name for f in fields(evaluation.Behaviour)]
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["timestep", *metric_cols, "position_changes", "selected"])
+        writer.writerow(
+            ["timestep", *metric_cols, "position_changes", *measure_cols, "selected"]
+        )
         for c in checkpoints:
             m = asdict(c.metrics)
             writer.writerow(
@@ -234,6 +249,8 @@ def write_learning_curve(checkpoints: list[Checkpoint], path: Path) -> None:
                     c.timestep,
                     *(m[k] for k in metric_cols),
                     c.position_changes,
+                    # csv writes None as an empty cell: an empty measure
+                    *astuple(c.behaviour),
                     c.selected,
                 ]
             )
