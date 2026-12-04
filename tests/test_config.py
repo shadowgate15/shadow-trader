@@ -1,21 +1,13 @@
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from shadow_trader import config
 
 
-def test_pinned_run_constants():
-    assert datetime(2016, 1, 4, tzinfo=UTC) == config.HISTORY_START
-    assert datetime(2024, 8, 23, tzinfo=UTC) == config.HISTORY_END
-    assert config.SPLIT == (0.70, 0.15, 0.15)
-    assert config.SPREAD_PIPS == 1.0
-    assert timedelta(hours=4) == config.GAP_THRESHOLD
-    assert config.GAP_THRESHOLD_BARS == 48
+def test_pinned_lever_constants():
+    """Levers; the frozen constants are pinned in tests/frozen."""
     assert config.WINDOW_SIZE == 24
     assert config.EPISODE_LENGTH == 288
     assert config.TOTAL_TIMESTEPS == 1_000_000
-    assert config.SEED == 42
-    assert config.N_BASELINE_DRAWS == 20
     assert config.DEVICE == "cpu"
 
 
