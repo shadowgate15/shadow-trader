@@ -76,15 +76,21 @@ class Metrics:
 
 
 @dataclass(frozen=True)
+class Behaviour:
+    """Behavioural measures over a roll's decided Position changes (never the
+    final flatten); see :func:`behaviour`. None means empty, not zero."""
+
+    segments_after_day_one: int = 0  # (a)
+    share_after_day_one: float | None = None  # (b)
+    median_time_in_position: float | None = None  # (c)
+
+
+@dataclass(frozen=True)
 class Score:
     metrics: Metrics
     position_changes: tuple[int, ...]  # per scored Segment, final flatten included
     cost_pips: float = 0.0  # total Spread cost paid, final flatten included
-    # Behavioural measures over decided Position changes (never the final
-    # flatten); see :func:`behaviour`. None means empty, not zero.
-    segments_after_day_one: int = 0  # (a)
-    share_after_day_one: float | None = None  # (b)
-    median_hold_bars: float | None = None  # (c)
+    behaviour: Behaviour = Behaviour()
     # the per-Bar trace, when :func:`score` was given the Bars' times
     trace: pa.Table | None = field(default=None, compare=False, repr=False)
 
@@ -124,12 +130,10 @@ class Decided:
     short, the raw Time in position at that decision (None out of flat)."""
 
     index: int
-    held_bars: int | None
+    time_in_position: int | None
 
 
-def behaviour(
-    decided: Sequence[Sequence[Decided]],
-) -> tuple[int, float | None, float | None]:
+def behaviour(decided: Sequence[Sequence[Decided]]) -> Behaviour:
     """Measures (a), (b), (c) from each scored Segment's decided changes.
 
     (a) Segments with a decided change at decision index ``DAY_ONE`` or later;
@@ -139,11 +143,11 @@ def behaviour(
     """
     every = [d for seg in decided for d in seg]
     late = [d for d in every if d.index >= DAY_ONE]
-    held = [d.held_bars for d in every if d.held_bars is not None]
-    return (
+    exits = [d.time_in_position for d in every if d.time_in_position is not None]
+    return Behaviour(
         sum(any(d.index >= DAY_ONE for d in seg) for seg in decided),
         len(late) / len(every) if every else None,
-        float(np.median(held)) if held else None,
+        float(np.median(exits)) if exits else None,
     )
 
 
@@ -267,9 +271,12 @@ def score(
         while not truncated:
             action = int(policy(obs))
             if POSITIONS[action] != held[-1]:
-                out_of_market = held[-1] != 0.0
+                leaves_long_or_short = held[-1] != 0.0
                 decided[-1].append(
-                    Decided(len(rs), env.time_in_position if out_of_market else None)
+                    Decided(
+                        len(rs),
+                        env.time_in_position if leaves_long_or_short else None,
+                    )
                 )
             trace.decide(action)
             obs, reward, _, truncated, info = env.step(action)
@@ -286,14 +293,11 @@ def score(
         changes.append(int(np.count_nonzero(np.diff(held))))
         if notional is None:
             notional = float(env.mid[first + env.window_size, 3])
-    after, share, hold = behaviour(decided)
     return Score(
         compute_metrics(rewards, notional or 1.0),
         tuple(changes),
         cost,
-        after,
-        share,
-        hold,
+        behaviour(decided),
         trace.table(),
     )
 
@@ -434,13 +438,14 @@ EMPTY = "\u2013"  # an en dash: how an empty measure prints
 
 def _measure_lines(s: Score) -> list[tuple[str, str]]:
     """(a), (b) and (c) of ``s`` as labelled text, ``EMPTY`` when undefined."""
-    share, hold = s.share_after_day_one, s.median_hold_bars
+    b = s.behaviour
+    share, median = b.share_after_day_one, b.median_time_in_position
     return [
-        ("Segments with a change after day one", str(s.segments_after_day_one)),
+        ("Segments with a change after day one", str(b.segments_after_day_one)),
         ("share of changes after day one", EMPTY if share is None else f"{share:.1%}"),
         (
-            "median hold at changes out of long/short (Bars)",
-            EMPTY if hold is None else f"{hold:g}",
+            "median Time in position at changes out of long/short (Bars)",
+            EMPTY if median is None else f"{median:g}",
         ),
     ]
 

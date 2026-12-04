@@ -141,7 +141,7 @@ COLUMNS = [
     "position_changes",
     "segments_after_day_one",
     "share_after_day_one",
-    "median_hold_bars",
+    "median_time_in_position",
     "selected",
 ]
 
@@ -202,7 +202,7 @@ def fake_scores(monkeypatch, plan):
             evaluation.Metrics(net, 0.0, 0.0, 0.0, 0.0, 10, 1),
             (changes,),
             0.0,
-            *measures,
+            evaluation.Behaviour(*measures),
         )
 
     monkeypatch.setattr(evaluation, "score", score)
@@ -244,7 +244,11 @@ def test_cli_train_writes_the_behavioural_measures_for_every_checkpoint(
     )
     _, rows = run_train(monkeypatch, capsys)
     measures = [
-        (r["segments_after_day_one"], r["share_after_day_one"], r["median_hold_bars"])
+        (
+            r["segments_after_day_one"],
+            r["share_after_day_one"],
+            r["median_time_in_position"],
+        )
         for r in rows
     ]
     assert measures == [("2", "0.25", "7.5"), ("0", "", ""), ("0", "0.0", "")]

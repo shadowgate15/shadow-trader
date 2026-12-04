@@ -89,7 +89,7 @@ Merge of PR #206.
 
 ### Validation behavioural measures for the selected Checkpoint (#235)
 
-The baseline for the scaled Time in position change (#233). Measured on the **validation** Period for the selected Checkpoint (102,400 steps), with the raw-count Observation this model was trained on. The measures are those of `evaluation.behaviour` (#234), over decided Position changes only (never the final flatten); day one is the first 288 decision Bars after Warm-up.
+The baseline for the scaled Time in position change (#233). Measured on the **validation** period for the selected Checkpoint (102,400 steps), with the raw-count Observation this model was trained on. The measures are those of `evaluation.behaviour` (#234), over decided Position changes only (never the final flatten); day one is the first 288 decision Bars after Warm-up.
 
 | Measure | Value |
 |---|---|
@@ -97,9 +97,9 @@ The baseline for the scaled Time in position change (#233). Measured on the **va
 | (b) Share of decided Position changes after day one | 0.0 (0%) |
 | (c) Median Time in position at decided changes out of long or short | 0 Bars |
 
-- (c) is the raw Time in position the Agent observed when it decided to leave a long or short. A count of 0 means it left on the very next decision Bar after entering, so the Position was held for one Bar. This matches the diagnosis's predicted median hold of 1 Bar; the two differ only in counting convention.
+- (c) is the raw Time in position at the decision that leaves a long or short, uncapped and unscaled, per decision #230 (a long or short's length is its Time in position at the change that ends it). A value of 0 means the Agent exited on the decision right after entering. The (c) ≥ 12 veto applies to this raw value. The diagnosis's predicted median of 1 Bar counts the same exits differently (Bars in the Position rather than Time in position at the exit), so it agrees with 0.
 - Same roll reproduces the recorded validation numbers for this Checkpoint exactly: net -76.50 pips, Sharpe -0.0044, 231 Position changes (as in `learning_curve.csv` and above).
-- Provenance: model `data/model/ppo_eurusd_best.zip` from the `0c54efc` run (saved 2026-11-13, Checkpoint 102,400, unchanged: SHA-1 `52b1a75be5d293ae208a4b503c48580ddb6b9087` before and after). Scored with the code at `5d48a37` (the #234 measure reporting; Observation still raw-count), on 2026-12-04. Not retrained; the test Period was not touched and nothing under `data/` was written. The snippet replicates training's Checkpoint scoring (`training._CheckpointCallback._score`), run with `uv run python <script>`:
+- Provenance: model `data/model/ppo_eurusd_best.zip` from the `0c54efc` run (saved 2026-11-13, Checkpoint 102,400, unchanged: SHA-1 `52b1a75be5d293ae208a4b503c48580ddb6b9087` before and after). Scored with the code at `5d48a37` (the #234 measure reporting; Observation still raw-count), on 2026-12-04. Not retrained; the test period was not touched and nothing under `data/` was written. The snippet replicates training's Checkpoint scoring (`training._CheckpointCallback._score`), run with `uv run python <script>`. It is shown as run at `5d48a37`; the measures are now `result.behaviour`, and (c) is `median_time_in_position`:
 
   ```python
   import numpy as np

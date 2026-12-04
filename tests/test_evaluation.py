@@ -549,18 +549,18 @@ def stay_then(index, action, then=None):
 @pytest.mark.parametrize("index,after", [(DAY - 1, False), (DAY, True)])
 def test_a_change_counts_after_day_one_from_decision_index_288(index, after):
     s = evaluation.score(long_env(), scripted(stay_then(index, 2, 2)))
-    assert s.segments_after_day_one == (1 if after else 0)
-    assert s.share_after_day_one == (1.0 if after else 0.0)
+    assert s.behaviour.segments_after_day_one == (1 if after else 0)
+    assert s.behaviour.share_after_day_one == (1.0 if after else 0.0)
 
 
 def test_changes_only_inside_day_one_give_zero_segments_and_zero_share():
     plan = [2, 2, 0, 0, 1] + [1] * 395  # three decided changes, all in day one
     s = evaluation.score(long_env(2), scripted(plan, plan))
-    assert s.segments_after_day_one == 0
-    assert s.share_after_day_one == 0.0
+    assert s.behaviour.segments_after_day_one == 0
+    assert s.behaviour.share_after_day_one == 0.0
 
 
-def hold(k, side=2):
+def exit_at(k, side=2):
     """Enter ``side`` at decision 0, hold until Time in position reads ``k``, exit.
 
     Time in position is 0 at decision 1 (the Bar after entry), so the exit at
@@ -570,69 +570,78 @@ def hold(k, side=2):
 
 
 @pytest.mark.parametrize("k", [0, 1, 6, 50])
-def test_holding_long_for_k_bars_then_exiting_gives_a_median_hold_of_k(k):
-    s = evaluation.score(long_env(), scripted(hold(k) + [1] * 400))
-    assert s.median_hold_bars == k
-    assert s.share_after_day_one == 0.0  # entry and exit, both in day one
+def test_exiting_long_at_time_in_position_k_gives_a_median_of_k(k):
+    s = evaluation.score(long_env(), scripted(exit_at(k) + [1] * 400))
+    assert s.behaviour.median_time_in_position == k
+    assert s.behaviour.share_after_day_one == 0.0  # entry and exit, both in day one
 
 
 def test_a_reversal_counts_as_a_change_out_of_its_side():
-    plan = [0, 0, 0, 2, 1] + [1] * 395  # short held 2, reversal; long held 0, exit
+    plan = [0, 0, 0, 2, 1] + [
+        1
+    ] * 395  # reversal out of short at 2; exit from long at 0
     s = evaluation.score(long_env(), scripted(plan))
-    assert s.median_hold_bars == 1.0  # median of 2 and 0
+    assert s.behaviour.median_time_in_position == 1.0  # median of 2 and 0
 
 
 @pytest.mark.parametrize(
     "plans,median",
     [
-        ((hold(3) + hold(5, 0), hold(10)), 5.0),  # odd: 3, 5, 10
-        ((hold(3) + hold(5, 0), hold(10) + hold(20, 0)), 7.5),  # even: 3, 5, 10, 20
+        ((exit_at(3) + exit_at(5, 0), exit_at(10)), 5.0),  # odd: 3, 5, 10
+        (
+            (exit_at(3) + exit_at(5, 0), exit_at(10) + exit_at(20, 0)),
+            7.5,
+        ),  # even: 3, 5, 10, 20
     ],
 )
-def test_the_median_hold_pools_changes_across_segments(plans, median):
+def test_the_median_time_in_position_pools_changes_across_segments(plans, median):
     padded = [p + [1] * (400 - len(p)) for p in plans]
     s = evaluation.score(long_env(2), scripted(*padded))
-    assert s.median_hold_bars == median
+    assert s.behaviour.median_time_in_position == median
 
 
-def test_a_flat_policy_has_no_segments_after_day_one_and_empty_share_and_hold():
+def test_a_flat_policy_has_no_segments_after_day_one_and_empty_share_and_median():
     s = evaluation.score(long_env(2), always(1))
-    assert s.segments_after_day_one == 0
-    assert s.share_after_day_one is None
-    assert s.median_hold_bars is None
+    assert s.behaviour.segments_after_day_one == 0
+    assert s.behaviour.share_after_day_one is None
+    assert s.behaviour.median_time_in_position is None
 
 
 def test_buy_and_holds_final_flatten_is_not_a_decided_change():
     s = evaluation.buy_and_hold(long_env(2))
-    assert s.segments_after_day_one == 0
-    assert s.share_after_day_one == 0.0  # its one decided change: entry at index 0
-    assert s.median_hold_bars is None
+    assert s.behaviour.segments_after_day_one == 0
+    assert (
+        s.behaviour.share_after_day_one == 0.0
+    )  # its one decided change: entry at index 0
+    assert s.behaviour.median_time_in_position is None
 
 
 def test_segments_after_day_one_counts_segments_not_changes():
     late = [1] * 300 + [2, 2, 0, 0, 1] + [1] * 95  # three changes after day one
     early = [2, 1] + [1] * 398  # two changes in day one
     s = evaluation.score(long_env(3), scripted(late, early, late))
-    assert s.segments_after_day_one == 2
-    assert s.share_after_day_one == pytest.approx(6 / 8)
+    assert s.behaviour.segments_after_day_one == 2
+    assert s.behaviour.share_after_day_one == pytest.approx(6 / 8)
 
 
 def test_the_measures_are_identical_with_and_without_times():
     late = [1] * 300 + [2, 2, 0, 0, 1] + [1] * 95
-    plans = (hold(3) + late[6:], hold(10) + hold(20, 0) + [1] * 300 + [2, 1])
+    plans = (exit_at(3) + late[6:], exit_at(10) + exit_at(20, 0) + [1] * 300 + [2, 1])
     env = long_env(2)
     plain = evaluation.score(env, scripted(*plans))
     with_trace = traced(env, scripted(*plans))
     assert with_trace.trace is not None
-    for name in ("segments_after_day_one", "share_after_day_one", "median_hold_bars"):
-        assert getattr(plain, name) == getattr(with_trace, name)
-    assert plain.median_hold_bars is not None and plain.share_after_day_one
+    assert plain.behaviour == with_trace.behaviour
+    assert (
+        plain.behaviour.median_time_in_position is not None
+        and plain.behaviour.share_after_day_one
+    )
 
 
 MEASURE_LABELS = (
     "Segments with a change after day one:",
     "share of changes after day one:",
-    "median hold at changes out of long/short (Bars):",
+    "median Time in position at changes out of long/short (Bars):",
 )
 
 
@@ -648,10 +657,7 @@ def test_cli_evaluate_prints_the_behavioural_measures_and_the_existing_report(
         s = real(env, policy, times=times)
         if times is None:  # the Baselines
             return s
-        a, b, c = next(measures)
-        return replace(
-            s, segments_after_day_one=a, share_after_day_one=b, median_hold_bars=c
-        )
+        return replace(s, behaviour=evaluation.Behaviour(*next(measures)))
 
     monkeypatch.setattr(evaluation, "score", score)
     out = run_evaluate(capsys)
@@ -673,9 +679,7 @@ def test_cli_evaluate_shows_empty_measures_as_a_dash(
         s = real(env, policy, times=times)
         if times is None:
             return s
-        return replace(
-            s, segments_after_day_one=0, share_after_day_one=None, median_hold_bars=None
-        )
+        return replace(s, behaviour=evaluation.Behaviour(0, None, None))
 
     monkeypatch.setattr(evaluation, "score", score)
     lines = run_evaluate(capsys).splitlines()
