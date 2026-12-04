@@ -117,6 +117,22 @@ def test_reward_is_pnl_on_position_held_minus_half_spread_per_unit():
     assert r == 0.0
 
 
+def test_info_reports_the_bars_net_pnl_which_equals_the_unshaped_reward():
+    prices = make_prices(LEAD + 400)
+    env = TradingEnv(prices, [(LEAD, LEAD + 400)], spread_pips=1.7)
+    env.reset(options={"segment": 0})
+    t = LEAD + N
+    _, r, _, _, info = env.step(2)  # open long: the move less half of 1.7 pips
+    move = (prices[t + 1, 3] - prices[t, 3]) / 1e-4
+    assert info["net P&L"] == pytest.approx(move - 0.85)
+    assert info["net P&L"] == r
+    rng = np.random.default_rng(3)
+    truncated = False
+    while not truncated:
+        _, r, _, truncated, info = env.step(int(rng.integers(0, 3)))
+        assert info["net P&L"] == r
+
+
 def test_spread_pips_is_configurable():
     prices = make_prices(LEAD + 400)
     env = TradingEnv(prices, [(LEAD, LEAD + 400)], spread_pips=2.0)

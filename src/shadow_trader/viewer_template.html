@@ -310,7 +310,7 @@ const pill = p => `<span class="pill ${SIDE[p]}">${SIDE[p]}</span>`;
 function legendLine2(k) {
   if (D.warm_up[k]) return '<span class="muted">Warm-up · no Action</span>';
   const action = d.action[k] === null ? '<span>no Action (last Bar)</span>'
-    : `<span>Action ${pill(d.position[k])} R ${sg(d.reward[k])}</span>`;
+    : `<span>Action ${pill(d.position[k])} net ${sg(d.net_pnl[k])}</span>`;
   const kind = changeAt.get(k);
   return `<span>held ${pill(D.held[k])}</span>${action}` +
     // this row's cost, paid at this Bar's close (the Spread cost pane draws it at the

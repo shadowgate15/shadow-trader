@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pyarrow.parquet as pq
+import torch
 from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import BaseCallback
 
@@ -56,30 +57,50 @@ def load_market() -> Market:
     )
 
 
-def model_path() -> Path:
-    return config.DATA_DIR / "model" / "ppo_eurusd.zip"
+def default_out() -> Path:
+    """Where a run writes when ``--out`` is not given: ``data/model``."""
+    return config.DATA_DIR / "model"
 
 
-def best_model_path() -> Path:
-    return config.DATA_DIR / "model" / "ppo_eurusd_best.zip"
+def _in(out: Path | None, name: str) -> Path:
+    """``name`` under ``out``, or under default_out() when ``out`` is None."""
+    return (out or default_out()) / name
 
 
-def learning_curve_path() -> Path:
-    return config.DATA_DIR / "model" / "learning_curve.csv"
+def model_path(out: Path | None = None) -> Path:
+    return _in(out, "ppo_eurusd.zip")
 
 
-def learning_curve_plot_path() -> Path:
-    return learning_curve_path().with_suffix(".png")
+def best_model_path(out: Path | None = None) -> Path:
+    return _in(out, "ppo_eurusd_best.zip")
 
 
-def test_trace_path() -> Path:
+def learning_curve_path(out: Path | None = None) -> Path:
+    return _in(out, "learning_curve.csv")
+
+
+def learning_curve_plot_path(out: Path | None = None) -> Path:
+    return learning_curve_path(out).with_suffix(".png")
+
+
+def test_trace_path(out: Path | None = None) -> Path:
     """The per-Bar trace of the Agent over the test Period, written by evaluate."""
-    return config.DATA_DIR / "model" / "test_trace.parquet"
+    return _in(out, "test_trace.parquet")
 
 
-def test_viewer_path() -> Path:
+def test_viewer_path(out: Path | None = None) -> Path:
     """The candlestick viewer of the test Period, written by evaluate."""
-    return config.DATA_DIR / "model" / "test_viewer.html"
+    return _in(out, "test_viewer.html")
+
+
+def results_path(out: Path | None = None) -> Path:
+    """The machine-readable scores of one evaluate run, written by evaluate."""
+    return _in(out, "results.json")
+
+
+def pin_threads() -> None:
+    """Run torch on ``config.TORCH_THREADS`` threads (results never depend on it)."""
+    torch.set_num_threads(config.TORCH_THREADS)
 
 
 def _no_behaviour() -> "Behaviour":
@@ -198,14 +219,18 @@ def fit(
     ppo: Mapping[str, Any] | None = None,
     checkpoint_every: int | None = _FROM_CONFIG,
     best_path: Path | None = None,
+    seed: int | None = None,
 ) -> Fit:
     """Train on the train Period; defaults come from config, never from SB3.
 
     ``checkpoint_every`` is a rollout count; ``None`` turns scoring off.
     The best Checkpoint's model is saved to ``best_path`` (if given) as it
-    appears, and its row comes back with ``selected`` set.
+    appears, and its row comes back with ``selected`` set. ``seed``, when
+    given, replaces the PPO block's seed: the Agent's seed only.
     """
     params = dict(config.PPO if ppo is None else ppo)
+    if seed is not None:
+        params["seed"] = seed
     steps = config.TOTAL_TIMESTEPS if total_timesteps is None else total_timesteps
     every = (
         config.CHECKPOINT_EVERY_ROLLOUTS
@@ -256,17 +281,20 @@ def write_learning_curve(checkpoints: list[Checkpoint], path: Path) -> None:
             )
 
 
-def run() -> None:
-    best_path = best_model_path()
+def run(seed: int = config.SEED, out: Path | None = None) -> None:
+    """Train the Agent with ``seed``, writing every output under ``out``."""
+    pin_threads()
+    best_path = best_model_path(out)
     best_path.unlink(missing_ok=True)
-    result = fit(load_market(), best_path=best_path)
-    path = model_path()
+    result = fit(load_market(), best_path=best_path, seed=seed)
+    path = model_path(out)
     path.parent.mkdir(parents=True, exist_ok=True)
     result.model.save(path)
     print(f"saved Agent to {path}")
-    write_learning_curve(result.checkpoints, learning_curve_path())
-    print(f"saved learning curve to {learning_curve_path()}")
-    png = learning_curve_plot_path()
+    curve = learning_curve_path(out)
+    write_learning_curve(result.checkpoints, curve)
+    print(f"saved learning curve to {curve}")
+    png = learning_curve_plot_path(out)
     try:
         plotting.plot_learning_curve(result.checkpoints, png)
         plotted = True
