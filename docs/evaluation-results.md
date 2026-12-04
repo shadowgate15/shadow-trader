@@ -87,6 +87,42 @@ Merge of PR #206.
 - The Agent traded far less than at `0d0eb5b` (77 vs 20,885 Position changes on test). Time in position is the only behavioural change between the two commits (`790138f` only adds reporting; net at `0d0eb5b` reproduces exactly), so the difference is the input's effect plus run-to-run variance. One seed cannot separate the two (limitations 7-8).
 - Same cost rule and Spread view as `0d0eb5b`. It is listed as its own regime only because the Observation differs, per the regime definition above.
 
+### Validation behavioural measures for the selected Checkpoint (#235)
+
+The baseline for the scaled Time in position change (#233). Measured on the **validation** Period for the selected Checkpoint (102,400 steps), with the raw-count Observation this model was trained on. The measures are those of `evaluation.behaviour` (#234), over decided Position changes only (never the final flatten); day one is the first 288 decision Bars after Warm-up.
+
+| Measure | Value |
+|---|---|
+| (a) Segments with a decided Position change after day one | 0 (of 68) |
+| (b) Share of decided Position changes after day one | 0.0 (0%) |
+| (c) Median Time in position at decided changes out of long or short | 0 Bars |
+
+- (c) is the raw Time in position the Agent observed when it decided to leave a long or short. A count of 0 means it left on the very next decision Bar after entering, so the Position was held for one Bar. This matches the diagnosis's predicted median hold of 1 Bar; the two differ only in counting convention.
+- Same roll reproduces the recorded validation numbers for this Checkpoint exactly: net -76.50 pips, Sharpe -0.0044, 231 Position changes (as in `learning_curve.csv` and above).
+- Provenance: model `data/model/ppo_eurusd_best.zip` from the `0c54efc` run (saved 2026-11-13, Checkpoint 102,400, unchanged: SHA-1 `52b1a75be5d293ae208a4b503c48580ddb6b9087` before and after). Scored with the code at `5d48a37` (the #234 measure reporting; Observation still raw-count), on 2026-12-04. Not retrained; the test Period was not touched and nothing under `data/` was written. The snippet replicates training's Checkpoint scoring (`training._CheckpointCallback._score`), run with `uv run python <script>`:
+
+  ```python
+  import numpy as np
+  from stable_baselines3 import PPO
+
+  from shadow_trader import config, evaluation, training
+
+  market = training.load_market()
+  model = PPO.load(training.best_model_path(), device=config.DEVICE)
+  env = market.make_env(market.structure.split.validation)
+
+
+  def policy(obs: np.ndarray) -> int:
+      action, _ = model.predict(obs, deterministic=True)
+      return int(action)
+
+
+  result = evaluation.score(env, policy)
+  print(
+      result.segments_after_day_one, result.share_after_day_one, result.median_hold_bars
+  )
+  ```
+
 ## Spread cost regime entries
 
 ## `0d0eb5b`: Spread cost (#195)
