@@ -237,6 +237,14 @@ class FakeWorld:
     def read_issue(self, number: int) -> Issue | None:
         return self.issues.get(number)
 
+    def open_issues(self, title_prefix: str) -> list[Issue]:
+        shut = {number for number, _, _ in self.closed}
+        return [
+            i
+            for n, i in self.issues.items()
+            if n not in shut and i.title.startswith(title_prefix)
+        ]
+
     def close_issue(self, number: int, comment: str, label: str) -> None:
         self.closed.append((number, comment, label))
 

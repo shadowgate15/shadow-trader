@@ -45,6 +45,10 @@ class World(Protocol):
         """Issue ``number`` in this repository, or None if there is none."""
         ...
 
+    def open_issues(self, title_prefix: str) -> list[Issue]:
+        """This repository's open issues whose titles start with ``title_prefix``."""
+        ...
+
     def close_issue(self, number: int, comment: str, label: str) -> None:
         """Label issue ``number`` and close it with ``comment``."""
         ...

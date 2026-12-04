@@ -196,3 +196,18 @@ def test_open_draft_pr_opens_a_draft_to_main_with_the_report_as_body(fake, tmp_p
         *("--title", "Loop run x", "--body-file", str(body)),
     ]
     assert call["cwd"] == str(tmp_path.resolve())
+
+
+def test_open_issues_lists_open_issues_whose_title_has_the_prefix(fake, tmp_path):
+    found = [
+        {"number": 9, "url": "u9", "title": "Iteration 2: widen", "body": "b"},
+        {"number": 8, "url": "u8", "title": "Fix Iteration 2: no", "body": "b"},
+        {"number": 7, "url": "u7", "title": "Iteration 21: deepen", "body": "b"},
+    ]
+    fake.respond("gh", json.dumps(found))
+    issues = RealWorld(tmp_path).open_issues("Iteration 2:")
+    assert issues == [Issue(9, "u9", "Iteration 2: widen", "b")]
+    [call] = fake.calls("gh")
+    assert call["argv"][:4] == ["issue", "list", "--state", "open"]
+    assert values(call["argv"], "--json") == ["number,url,title,body"]
+    assert values(call["argv"], "--search") == ['"Iteration 2:" in:title']
