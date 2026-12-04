@@ -589,6 +589,11 @@ def test_flatten_cost_is_half_the_current_bars_cost_per_unit_of_position():
     assert env.flatten_cost() == pytest.approx(0.5)  # Bar t+2 at the floor
 
 
+def scaled(count: int, cap: int = 288) -> float:
+    """The Observation slot for a raw Time in position, per the spec (#233)."""
+    return math.log1p(min(count, cap)) / math.log1p(cap)
+
+
 def test_time_in_position_is_zero_after_reset_for_episode_and_segment():
     env = env_for(count=1300, segs=((LEAD, 1300),))
     for options in (None, {"segment": 0}):
@@ -606,11 +611,11 @@ def test_time_in_position_rises_by_one_per_bar_held(action):
     env.reset(options={"segment": 0})
     obs, *_ = env.step(action)
     # Starting flat: holding flat reads 1; entering short or long reads 0.
-    base = 1.0 if action == 1 else 0.0
-    assert obs[2] == base
+    base = 1 if action == 1 else 0
+    assert obs[2] == pytest.approx(scaled(base), abs=1e-6)
     for k in range(1, 6):
         obs, *_ = env.step(action)
-        assert obs[2] == base + k
+        assert obs[2] == pytest.approx(scaled(base + k), abs=1e-6)
 
 
 def test_time_in_position_resets_on_any_position_change():
@@ -618,11 +623,11 @@ def test_time_in_position_resets_on_any_position_change():
     env.reset(options={"segment": 0})
     for _ in range(3):
         obs, *_ = env.step(1)
-    assert obs[2] == 3.0
+    assert obs[2] == pytest.approx(scaled(3), abs=1e-6)
     obs, *_ = env.step(2)  # flat to long
     assert obs[2] == 0.0
     obs, *_ = env.step(2)
-    assert obs[2] == 1.0
+    assert obs[2] == pytest.approx(scaled(1), abs=1e-6)
     obs, *_ = env.step(0)  # direct reversal, long to short
     assert obs[2] == 0.0
     obs, *_ = env.step(0)
@@ -630,12 +635,43 @@ def test_time_in_position_resets_on_any_position_change():
     assert obs[2] == 0.0
 
 
-def test_time_in_position_is_uncapped_and_unscaled():
+def hold(env: TradingEnv, action: int, steps: int):
+    obs = None
+    for _ in range(steps):
+        obs, *_ = env.step(action)
+    return obs
+
+
+def test_time_in_position_slot_is_capped_and_scaled_to_between_0_and_1():
     env = env_for(count=LEAD + 1000, segs=((LEAD, LEAD + 1000),))
     obs, _ = env.reset(options={"segment": 0})
-    for _ in range(600):
+    seen = [obs[2]]
+    obs = hold(env, 2, 1)  # entry: raw count 0
+    assert obs[2] == 0.0
+    for raw, expected in ((1, 0.1223253), (6, 0.3434105), (50, 0.6938810)):
+        obs = hold(env, 2, raw - env.time_in_position)
+        assert env.time_in_position == raw
+        assert obs[2] == pytest.approx(expected, abs=1e-6)
+    obs = hold(env, 2, 288 - env.time_in_position)
+    assert obs[2] == 1.0
+    for _ in range(600 - 288):
         obs, *_ = env.step(2)
-    assert obs[2] == np.float32(599.0)
+        seen.append(obs[2])
+    assert env.time_in_position == 600
+    assert obs[2] == 1.0
+    assert all(0.0 <= v <= 1.0 for v in seen)
+
+
+def test_time_in_position_cap_follows_the_episode_length():
+    env = env_for(count=LEAD + 1000, segs=((LEAD, LEAD + 1000),), episode_length=100)
+    env.reset(options={"segment": 0})
+    obs = hold(env, 1, 50)
+    assert obs[2] == pytest.approx(0.8519443, abs=1e-6)  # log1p(50) / log1p(100)
+    obs = hold(env, 1, 50)
+    assert env.time_in_position == 100
+    assert obs[2] == 1.0
+    obs = hold(env, 1, 200)
+    assert obs[2] == 1.0
 
 
 def test_public_time_in_position_is_zero_after_episode_and_segment_resets():
@@ -658,7 +694,8 @@ def test_public_time_in_position_counts_bars_held_and_resets_on_any_change():
     for action in (1, 1, 1, 2, 2, 0, 0, 1):
         obs, *_ = env.step(action)
         seen.append(env.time_in_position)
-        assert env.time_in_position == obs[2]  # the slot is still the raw count
+        # the slot is the raw count, capped and scaled
+        assert obs[2] == pytest.approx(scaled(env.time_in_position), abs=1e-6)
     assert seen == [1, 2, 3, 0, 1, 0, 1, 0]
 
 

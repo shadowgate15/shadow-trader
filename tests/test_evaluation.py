@@ -11,7 +11,13 @@ from test_env import make_prices, spread_array
 from test_training import TINY_PPO, stored_bars  # noqa: F401
 
 from shadow_trader import cli, config, evaluation, training
-from shadow_trader.env import LOOKBACK, PIP, POSITIONS, TradingEnv
+from shadow_trader.env import (
+    LOOKBACK,
+    PIP,
+    POSITIONS,
+    TIME_IN_POSITION_SLOT,
+    TradingEnv,
+)
 
 N = 24
 LEAD = (
@@ -686,3 +692,20 @@ def test_trace_time_in_position_holds_raw_counts_beyond_one_day():
     assert all(isinstance(t, int) for t in held)
     assert trace["time_in_position"][:N] == [None] * N
     assert trace["time_in_position"][-1] is None
+
+
+def test_trace_keeps_raw_counts_above_one_day_while_the_agent_sees_the_cap():
+    env = long_env()
+    slots = []
+
+    def long_and_watch(obs):
+        slots.append(float(obs[TIME_IN_POSITION_SLOT]))
+        return 2
+
+    trace = traced(env, long_and_watch).trace.to_pydict()
+    held = [t for t in trace["time_in_position"] if t is not None]
+    assert len(held) == len(slots)
+    beyond = [(raw, slot) for raw, slot in zip(held, slots, strict=True) if raw > DAY]
+    assert [raw for raw, _ in beyond] == list(range(DAY + 1, 399))
+    assert all(slot == 1.0 for _, slot in beyond)
+    assert all(0.0 <= slot <= 1.0 for slot in slots)
