@@ -21,8 +21,22 @@ def test_help_lists_exactly_the_three_subcommands():
     assert listed == SUBCOMMANDS
 
 
-@pytest.mark.parametrize("name", SUBCOMMANDS)
-def test_subcommand_accepts_no_override_flags(name):
-    assert run(name, "--seed", "1").returncode != 0
-    options = [line for line in run(name, "--help").stdout.splitlines() if "--" in line]
-    assert all("--help" in line for line in options)
+def flags(name: str) -> set[str]:
+    """Every long option ``name --help`` lists, besides ``--help``."""
+    help_text = run(name, "--help").stdout
+    return {w.strip(",") for w in help_text.split() if w.startswith("--")} - {"--help"}
+
+
+@pytest.mark.parametrize(
+    "name,allowed",
+    [
+        ("fetch-data", set()),
+        ("train", {"--seed", "--out"}),
+        ("evaluate", {"--seed", "--out"}),
+    ],
+)
+def test_only_train_and_evaluate_take_flags_and_only_seed_and_out(name, allowed):
+    assert flags(name) == allowed
+    for flag in ("--timesteps", "--seed", "--out"):
+        if flag not in allowed:
+            assert run(name, flag, "1").returncode != 0
