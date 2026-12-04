@@ -1,0 +1,42 @@
+"""The real git operations the loop runs (git is never behind the world port)."""
+
+import subprocess
+from pathlib import Path
+
+
+def git(cwd: Path, *args: str) -> str:
+    """Run ``git args`` in ``cwd`` and return its stdout, raising on failure."""
+    done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    if done.returncode != 0:
+        raise subprocess.CalledProcessError(
+            done.returncode, ["git", *args], done.stdout, done.stderr
+        )
+    return done.stdout.strip()
+
+
+def is_clean(repo: Path) -> bool:
+    """No staged, unstaged or untracked change (ignored files don't count)."""
+    return git(repo, "status", "--porcelain") == ""
+
+
+def rev(repo: Path, name: str = "HEAD") -> str:
+    """The full commit id ``name`` points at."""
+    return git(repo, "rev-parse", "--verify", f"{name}^{{commit}}")
+
+
+def add_worktree(repo: Path, path: Path, branch: str, start: str) -> None:
+    """Cut ``branch`` from ``start`` and check it out in a new worktree at ``path``."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    git(repo, "worktree", "add", "-q", "-b", branch, str(path), start)
+
+
+def commit(worktree: Path, paths: list[Path], message: str) -> str:
+    """Stage ``paths`` and commit them; returns the new commit id."""
+    git(worktree, "add", "--", *(str(p) for p in paths))
+    git(worktree, "commit", "-q", "-m", message)
+    return rev(worktree)
+
+
+def push(worktree: Path, branch: str) -> None:
+    """Push ``branch`` to ``origin``, tracking it."""
+    git(worktree, "push", "-q", "-u", "origin", branch)
