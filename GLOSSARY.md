@@ -61,7 +61,7 @@ One fixed-length contiguous stretch of Bars the Agent trades through during trai
 _Avoid_: Run, session
 
 **Split**:
-The chronological division of History into train, validation, and test periods. The test period is evaluated once per configuration, and never used to choose one.
+The chronological division of History into train, validation, and test periods. Validation belongs to training: it chooses the Checkpoint. Test is never seen by training or the Agent; it judges a trained configuration and guides what to change in the training system next.
 _Avoid_: Fold, partition
 
 **Checkpoint**:
@@ -71,6 +71,14 @@ _Avoid_: Snapshot, save point
 **Baseline**:
 A simple policy the Agent must beat on the test period under the same Spread cost. There are two: buy-and-hold, which holds a long Position through each Segment and is flat over weekends; and random, which makes Actions at random while matching the Agent's own trading frequency, so the comparison is about timing rather than how often each trades.
 _Avoid_: Benchmark
+
+**Profitable**:
+An Agent configuration whose test net return, averaged over several seeds, is above zero and above buy-and-hold by more than the noise between seeds, with a positive Sharpe, and which is net positive on nearly every seed. Never judged on a single run.
+_Avoid_: Winning, working, good
+
+**Safe**:
+An Agent configuration whose test max drawdown is no worse than buy-and-hold's, whose holds are not degenerate (it does not exit long or short almost immediately after entering), and whose results do not vary widely from seed to seed.
+_Avoid_: Low-risk, stable, robust
 
 **Gap**:
 A break in the Bar series, such as a weekend or missing data. Windows, Episodes and Segments never span a large Gap; Features are the exception and look back across it by Bar count.
