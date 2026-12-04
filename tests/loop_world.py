@@ -139,6 +139,12 @@ class Iter:
     dirty: bool = False
     failing: frozenset[str] = frozenset()  # check names that fail
     train_error: bool = False  # seed 44 fails to train
+    # #256's frozen-rule breaches:
+    frozen_commit: str | None = None  # implement also commits this path
+    edit_frozen: bool = False  # pytest rewrites a file under tests/frozen/
+    touch_bars: bool = False  # implement adds a file to the shared data/bars
+    hold_drift: bool = False  # seed 45's buy-and-hold differs from the baseline's
+    slow: bool = False  # scoring takes an hour
 
 
 def issue_number(n: int) -> int:
@@ -175,15 +181,22 @@ class FakeWorld:
     def claude_available(self) -> bool:
         return self.claude_ok
 
-    def score_seed(self, worktree: Path, seed: int, out: Path) -> bool:
+    def score_seed(
+        self, worktree: Path, seed: int, out: Path, deadline: datetime | None = None
+    ) -> bool:
         iteration = int(out.parent.name.removeprefix("iter-"))
         self.scored.append((iteration, seed, worktree, out))
         script = self.iterations.get(iteration, Iter())
+        if script.slow and seed == 42:
+            self.clock += timedelta(hours=1)
         if script.train_error and seed == 44:
             return False
         s = self.scores[iteration][seed]
         out.mkdir(parents=True, exist_ok=True)
-        (out / "results.json").write_text(json.dumps(results(seed, s), indent=2))
+        r = results(seed, s)
+        if script.hold_drift and seed == 45:
+            r["buy_and_hold"] = HOLD | {"net_pips": HOLD["net_pips"] + 0.01}
+        (out / "results.json").write_text(json.dumps(r, indent=2))
         write_learning_curve(out / "learning_curve.csv", s)
         (out / "ppo_eurusd.zip").write_bytes(b"model")
         (out / "ppo_eurusd_best.zip").write_bytes(b"best model")
@@ -225,13 +238,26 @@ class FakeWorld:
             path.write_text(f"WINDOW = {self.n}\n")
             git(cwd, "add", str(path))
             git(cwd, "commit", "-q", "-m", f"feat: iteration {self.n} change {k}")
+        if script.frozen_commit is not None:
+            path = cwd / script.frozen_commit
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("# out of bounds\n")
+            git(cwd, "add", "-f", str(path))
+            git(cwd, "commit", "-q", "-m", f"feat: iteration {self.n} frozen edit")
+        if script.touch_bars:
+            bars = cwd.parents[2] / "data" / "bars"  # the main checkout's
+            bars.mkdir(parents=True, exist_ok=True)
+            (bars / "extra.csv").write_text("time,open\n")
         if script.dirty:
             (cwd / "stray.txt").write_text("left behind\n")
         return SessionResult(script.implement, 9.0, 120)
 
     def run_check(self, worktree: Path, check: str, log: Path) -> bool:
         self.checks.append((self.n, check))
-        return check not in self.iterations.get(self.n, Iter()).failing
+        script = self.iterations.get(self.n, Iter())
+        if script.edit_frozen and check == "tests":
+            (worktree / "tests" / "frozen" / "test_rules.py").write_text("# gutted\n")
+        return check not in script.failing
 
     def read_issue(self, number: int) -> Issue | None:
         return self.issues.get(number)

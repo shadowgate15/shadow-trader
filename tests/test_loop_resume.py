@@ -4,6 +4,7 @@ with a fresh world over the same repo, issues and clock."""
 import dataclasses
 import json
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -41,11 +42,13 @@ class CrashingWorld(FakeWorld):
 
     crash: tuple[str, int] | None = None
 
-    def score_seed(self, worktree: Path, seed: int, out: Path) -> bool:
+    def score_seed(
+        self, worktree: Path, seed: int, out: Path, deadline: datetime | None = None
+    ) -> bool:
         n = int(out.parent.name.removeprefix("iter-"))
         if self.crash == ("score", n) and seed == 44:
             raise Crash
-        return super().score_seed(worktree, seed, out)
+        return super().score_seed(worktree, seed, out, deadline)
 
     def run_session(self, cwd, session):
         if session.name == "diagnose" and self.crash == ("diagnose", self.n + 1):

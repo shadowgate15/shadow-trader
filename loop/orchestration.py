@@ -9,10 +9,10 @@ import math
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
-from loop import git, ledger, proposal, resume, sessions
+from loop import frozen, git, ledger, proposal, resume, sessions
 from loop.judge import PROFITABLE, SAFE, SeedResult, aggregate, criteria, read_seed
 from loop.sessions import SessionResult
 from loop.world import World
@@ -45,6 +45,12 @@ class StopReason(enum.StrEnum):
 # The checks after implement, in order. Each is named by the reason code its
 # failure rejects with (see World.run_check).
 CHECKS = ("tests", "ruff", "ty")
+
+# The frozen tests' check, run after CHECKS; its failure is frozen_snapshot.
+FROZEN_CHECK = "frozen"
+FROZEN_SNAPSHOT = "frozen_snapshot"
+# Scoring an iteration may take this many times the baseline's scoring time.
+SCORE_TIMEOUT_MULTIPLE = 2
 
 # A record's outcome besides the baseline's: ``kept``, ``rejected`` (only
 # below_threshold) or ``failed`` (every other reason code).
@@ -125,18 +131,21 @@ def _run_id(now: datetime) -> str:
 
 
 def _score(
-    world: World, run: _Run, n: int, limits: Limits
+    world: World,
+    run: _Run,
+    n: int,
+    limits: Limits,
+    deadline: datetime | None = None,
 ) -> list[tuple[SeedResult, dict]]:
-    """Score the worktree on every seed, ``limits.jobs`` at a time."""
+    """Score the worktree on every seed, ``limits.jobs`` at a time, stopping
+    any seed still running at ``deadline``."""
     outs = {seed: run.seed_out(n, seed) for seed in limits.seeds}
+
+    def score(seed: int) -> bool:
+        return world.score_seed(run.worktree, seed, outs[seed], deadline)
+
     with ThreadPoolExecutor(max_workers=limits.jobs) as pool:
-        done = dict(
-            zip(
-                outs,
-                pool.map(lambda s: world.score_seed(run.worktree, s, outs[s]), outs),
-                strict=True,
-            )
-        )
+        done = dict(zip(outs, pool.map(score, outs), strict=True))
     failed = [seed for seed, ok in done.items() if not ok]
     if failed:
         raise ScoringError(
@@ -172,6 +181,8 @@ def _baseline(world: World, run: _Run, limits: Limits, commit: str) -> dict:
         "profitable": all(crit[k].passed for k in PROFITABLE),
         "safe": all(crit[k].passed for k in SAFE),
         "buy_and_hold": hold,
+        "frozen_tests_hash": frozen.tree_hash(run.worktree / frozen.TESTS),
+        "bars_hash": frozen.tree_hash(run.repo / frozen.BARS),
         "wall_time": {"score": (ended - started).total_seconds()},
         "sessions": [],
     }
@@ -198,8 +209,10 @@ class _Iteration:
     Ledger record; afterwards the branch holds the change only if it was kept.
 
     The protocol: diagnose -> check the Proposal -> implement -> check its
-    commits -> pytest -> ruff -> ty -> score every seed -> keep, or keep the
-    code under a ref and reset to the pre-iteration HEAD -> close the issue.
+    commits (none may touch a frozen path) -> pytest -> ruff -> ty -> the
+    frozen checks -> score every seed (within twice the baseline's time) ->
+    check buy-and-hold against the baseline's -> keep, or keep the code under
+    a ref and reset to the pre-iteration HEAD -> close the issue.
     """
 
     def __init__(
@@ -299,7 +312,10 @@ class _Iteration:
         if not git.is_clean(wt):
             raise _Reject("session_error", "implement left the tree dirty")
         self.record["commit"] = git.rev(wt)
-        # #256: reject commits that touch a wholly frozen path here.
+        touched = [p for p in git.touched_paths(wt, self.head) if frozen.is_frozen(p)]
+        if touched:
+            detail = "implement's commits touch frozen paths: " + ", ".join(touched)
+            raise _Reject(FROZEN_SNAPSHOT, detail)
 
     def _checks(self) -> None:
         started = self.world.now()
@@ -308,22 +324,43 @@ class _Iteration:
                 log = self.dir / f"check-{check}.log"
                 if not self.world.run_check(self.this.worktree, check, log):
                     raise _Reject(check, f"`{check}` failed; see {log}")
-            # #256: the frozen checks (hashes, tests/frozen) go here.
+            self._frozen_checks()
         finally:
             seconds = (self.world.now() - started).total_seconds()
             self.record["wall_time"]["checks"] = seconds
 
+    def _frozen_checks(self) -> None:
+        """The frozen tests are as at baseline and pass, and so are the Bars."""
+        wt = self.this.worktree
+        if frozen.tree_hash(wt / frozen.TESTS) != self.baseline["frozen_tests_hash"]:
+            raise _Reject(FROZEN_SNAPSHOT, f"`{frozen.TESTS}` changed since baseline")
+        log = self.dir / f"check-{FROZEN_CHECK}.log"
+        if not self.world.run_check(wt, FROZEN_CHECK, log):
+            raise _Reject(FROZEN_SNAPSHOT, f"the frozen tests failed; see {log}")
+        if frozen.tree_hash(self.this.repo / frozen.BARS) != self.baseline["bars_hash"]:
+            raise _Reject(FROZEN_SNAPSHOT, f"`{frozen.BARS}` changed since baseline")
+
     def _score(self) -> list[tuple[SeedResult, dict]]:
+        cap = SCORE_TIMEOUT_MULTIPLE * self.baseline["wall_time"]["score"]
         started = self.world.now()
+        deadline = started + timedelta(seconds=cap)
         _say(f"iteration {self.n}: scoring on seeds {list(self.limits.seeds)}")
+        failed: ScoringError | None = None
         try:
-            scored = _score(self.world, self.this, self.n, self.limits)
+            scored = _score(self.world, self.this, self.n, self.limits, deadline)
         except ScoringError as e:
-            raise _Reject("train_error", str(e)) from e
-        finally:
-            seconds = (self.world.now() - started).total_seconds()
-            self.record["wall_time"]["score"] = seconds
-        # #256: the buy-and-hold golden check against the baseline goes here.
+            failed = e
+        seconds = (self.world.now() - started).total_seconds()
+        self.record["wall_time"]["score"] = seconds
+        if seconds > cap:
+            raise _Reject("timeout", f"scoring took {seconds:,.0f}s, over {cap:,.0f}s")
+        if failed is not None:
+            raise _Reject("train_error", str(failed)) from failed
+        hold = self.baseline["buy_and_hold"]
+        drifted = [s.seed for s, h in scored if h != hold]
+        if drifted:
+            detail = f"buy-and-hold differs from the baseline's on seeds {drifted}"
+            raise _Reject(FROZEN_SNAPSHOT, detail)
         return scored
 
     def _decide(self, scored: list[tuple[SeedResult, dict]]) -> None:
