@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 
-from loop import git, ledger, proposal, sessions
+from loop import git, ledger, proposal, report, sessions
 from loop.judge import PROFITABLE, SAFE, SeedResult, aggregate, criteria, read_seed
 from loop.sessions import SessionResult
 from loop.world import World
@@ -404,6 +404,17 @@ def _prune(run: _Run, records: list[dict]) -> None:
             path.unlink()
 
 
+def _report(world: World, run: _Run, records: list[dict], stop: StopReason) -> None:
+    """Commit and push ``loop/report.md``, then open the run's one draft PR with
+    the report as its body. The PR is never merged here."""
+    path = report.write(run.worktree, records, run.run_id, stop.value)
+    git.commit(run.worktree, [path], "loop: final report")
+    git.push(run.worktree, run.branch)
+    title = report.title(run.run_id, stop.value)
+    url = world.open_draft_pr(run.branch, title, run.worktree / path)
+    _say(f"draft PR: {url}")
+
+
 def run(world: World, limits: Limits, repo: Path | None = None) -> RunResult:
     """Run the loop from the clean ``main`` checkout at ``repo`` (default: here)."""
     repo = (repo or Path.cwd()).resolve()
@@ -422,5 +433,5 @@ def run(world: World, limits: Limits, repo: Path | None = None) -> RunResult:
         _record(this, record)
         records = ledger.read(this.worktree)
         _prune(this, records)
-    # #257: the final report and draft PR go here.
+    _report(world, this, records, stop)
     return RunResult(this.run_id, this.branch, this.worktree, stop)

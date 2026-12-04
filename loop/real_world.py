@@ -177,6 +177,19 @@ class RealWorld:
         ):
             subprocess.run(argv, cwd=self.repo, check=True, capture_output=True)
 
+    def open_draft_pr(self, branch: str, title: str, body_file: Path) -> str:
+        done = subprocess.run(
+            [
+                *("gh", "pr", "create", "--draft", "--base", "main"),
+                *("--head", branch, "--title", title, "--body-file", str(body_file)),
+            ],
+            cwd=self.repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return done.stdout.strip()
+
     def score_seed(self, worktree: Path, seed: int, out: Path) -> bool:
         out.mkdir(parents=True, exist_ok=True)
         failed = self._sync(worktree)

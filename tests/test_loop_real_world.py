@@ -183,3 +183,16 @@ def test_close_issue_labels_then_closes_with_the_comment(fake, tmp_path):
     assert label[:3] == ["label", "create", "loop-iteration"] and "--force" in label
     assert edit == ["issue", "edit", "7", "--add-label", "loop-iteration"]
     assert close == ["issue", "close", "7", "--comment", "verdict"]
+
+
+def test_open_draft_pr_opens_a_draft_to_main_with_the_report_as_body(fake, tmp_path):
+    fake.respond("gh", "https://github.com/o/r/pull/9\n")
+    body = tmp_path / "report.md"
+    url = RealWorld(tmp_path).open_draft_pr("loop/x", "Loop run x", body)
+    assert url == "https://github.com/o/r/pull/9"
+    [call] = fake.calls("gh")
+    assert call["argv"] == [
+        *("pr", "create", "--draft", "--base", "main", "--head", "loop/x"),
+        *("--title", "Loop run x", "--body-file", str(body)),
+    ]
+    assert call["cwd"] == str(tmp_path.resolve())
