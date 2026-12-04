@@ -415,3 +415,35 @@ def test_implement_may_build_and_commit_but_not_touch_frozen_paths_or_push(repo)
         "Bash(uv run shadow-trader fetch-data *)",
     ):
         assert rule in i.deny
+
+
+def ledger_md_at(repo, n):
+    """``ledger.md`` as committed with record ``n``."""
+    commit = git(
+        repo, "log", "--format=%H", f"--grep=^loop: ledger record {n}$", BRANCH
+    )
+    return git(repo, "show", f"{commit}:loop/ledger.md")
+
+
+def blocks(md):
+    """The iterations with a full per-seed block, and each block's role."""
+    return [
+        (int(line.split()[2].rstrip(":")), line.rsplit("(", 1)[1].rstrip(")"))
+        for line in md.splitlines()
+        if line.startswith("### Iteration ")
+    ]
+
+
+def test_ledger_md_has_blocks_for_the_incumbent_and_the_last_3_iterations(repo):
+    limits = Limits(max_iterations=5, max_rejections=5, seeds=SEEDS, jobs=5)
+    scores = {0: LOSING, 1: shifted(500.0)} | {n: shifted(0.0) for n in range(2, 6)}
+    run(FakeWorld(scores=scores), limits, repo=repo)
+    # the Incumbent is iteration 1; the baseline is never a "recent" iteration
+    assert blocks(ledger_md_at(repo, 1)) == [(1, "Incumbent")]
+    assert blocks(ledger_md_at(repo, 2)) == [(1, "Incumbent"), (2, "recent")]
+    assert blocks(ledger_md_at(repo, 5)) == [
+        (1, "Incumbent"),
+        (3, "recent"),
+        (4, "recent"),
+        (5, "recent"),
+    ]

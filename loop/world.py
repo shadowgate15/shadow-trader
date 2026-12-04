@@ -47,12 +47,17 @@ class World(Protocol):
         """Issue ``number`` in this repository, or None if there is none."""
         ...
 
-    def open_issues(self, title_prefix: str) -> list[Issue]:
-        """This repository's open issues whose titles start with ``title_prefix``."""
+    def open_issues(self, title_prefix: str, since: datetime) -> list[Issue]:
+        """This repository's open issues whose titles start with ``title_prefix``,
+        filed by the authenticated ``gh`` user at or after ``since``."""
         ...
 
     def close_issue(self, number: int, comment: str, label: str) -> None:
         """Label issue ``number`` and close it with ``comment``."""
+        ...
+
+    def find_pr(self, branch: str) -> str | None:
+        """The URL of a PR (in any state) from ``branch``, or None if none."""
         ...
 
     def open_draft_pr(self, branch: str, title: str, body_file: Path) -> str:

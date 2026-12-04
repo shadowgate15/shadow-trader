@@ -64,11 +64,10 @@ BREACHES = [
     pytest.param(Iter(frozen_commit="tests/frozen/test_new.py"), id="tests-frozen"),
     pytest.param(Iter(frozen_commit="loop/judge.py"), id="loop"),
     pytest.param(Iter(frozen_commit="data/bars/extra.csv"), id="data"),
-    pytest.param(Iter(edit_frozen=True), id="edited-frozen-test"),
-    pytest.param(Iter(failing=frozenset({"frozen"})), id="failing-frozen-test"),
-    pytest.param(Iter(touch_bars=True), id="bars-hash"),
-    pytest.param(Iter(hold_drift=True), id="buy-and-hold"),
 ]
+# The breaches that are not a commit to a frozen path (an edited or failing
+# frozen test, changed Bars, buy-and-hold drift) are covered, one iteration
+# each, by test_every_breach_counts_towards_the_rejection_stop.
 
 
 @pytest.mark.parametrize("script", BREACHES)
@@ -133,7 +132,10 @@ def test_every_breach_counts_towards_the_rejection_stop(repo):
     world = FakeWorld(scores=scores, iterations=dict(enumerate(scripts, 1)))
     result = run(world, limits, repo=repo)
     assert result.stop is StopReason.REJECTIONS
-    assert [r["reason"] for r in ledger(repo)[1:]] == [
+    assert git(repo, "status", "--porcelain") == ""
+    iterations = ledger(repo)[1:]
+    assert all(r["outcome"] == "failed" and r["detail"] for r in iterations)
+    assert [r["reason"] for r in iterations] == [
         "frozen_snapshot",
         "frozen_snapshot",
         "frozen_snapshot",

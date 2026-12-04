@@ -201,18 +201,37 @@ def test_open_draft_pr_opens_a_draft_to_main_with_the_report_as_body(fake, tmp_p
     assert call["cwd"] == str(tmp_path.resolve())
 
 
-def test_open_issues_lists_open_issues_whose_title_has_the_prefix(fake, tmp_path):
+def test_find_pr_gives_any_pr_from_the_branch_or_none(fake, tmp_path):
+    fake.respond("gh", json.dumps([{"url": "https://github.com/o/r/pull/9"}]))
+    assert RealWorld(tmp_path).find_pr("loop/x") == "https://github.com/o/r/pull/9"
+    [call] = fake.calls("gh")
+    assert call["argv"][:2] == ["pr", "list"]
+    assert values(call["argv"], "--head") == ["loop/x"]
+    assert values(call["argv"], "--state") == ["all"]
+    fake.respond("gh", "[]")
+    assert RealWorld(tmp_path).find_pr("loop/x") is None
+
+
+def test_open_issues_lists_our_open_issues_with_the_prefix_filed_since(fake, tmp_path):
+    def issue(number, title, created="2026-12-04T16:00:00Z"):
+        return {"number": number, "url": f"u{number}", "title": title, "body": "b"} | {
+            "createdAt": created
+        }
+
     found = [
-        {"number": 9, "url": "u9", "title": "Iteration 2: widen", "body": "b"},
-        {"number": 8, "url": "u8", "title": "Fix Iteration 2: no", "body": "b"},
-        {"number": 7, "url": "u7", "title": "Iteration 21: deepen", "body": "b"},
+        issue(9, "Iteration 2: widen"),
+        issue(8, "Fix Iteration 2: no"),
+        issue(7, "Iteration 21: deepen"),
+        issue(6, "Iteration 2: an older run's", created="2026-12-04T14:59:59Z"),
     ]
     fake.respond("gh", json.dumps(found))
-    issues = RealWorld(tmp_path).open_issues("Iteration 2:")
+    since = datetime(2026, 12, 4, 15, 0, tzinfo=UTC)
+    issues = RealWorld(tmp_path).open_issues("Iteration 2:", since)
     assert issues == [Issue(9, "u9", "Iteration 2: widen", "b")]
     [call] = fake.calls("gh")
     assert call["argv"][:4] == ["issue", "list", "--state", "open"]
-    assert values(call["argv"], "--json") == ["number,url,title,body"]
+    assert values(call["argv"], "--author") == ["@me"]
+    assert values(call["argv"], "--json") == ["number,url,title,body,createdAt"]
     assert values(call["argv"], "--search") == ['"Iteration 2:" in:title']
 
 

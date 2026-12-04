@@ -5,9 +5,13 @@ questions, ticks a clock, and "scores" a seed by writing the ``results.json``
 and ``learning_curve.csv`` that ``evaluate`` and ``train`` would have written.
 """
 
+import atexit
 import csv
 import json
+import os
+import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -18,6 +22,7 @@ from loop.sessions import Session, SessionResult
 SEEDS = (42, 43, 44, 45, 46)
 START = datetime(2026, 12, 4, 15, 30, 0, tzinfo=UTC)
 RUN_ID = "20261204-153000"  # what START makes the run id
+ME = "loop-user"  # the gh login the loop and its sessions run as
 
 HOLD = {
     "net_pips": -81.9,
@@ -169,6 +174,7 @@ class FakeWorld:
     issues: dict[int, Issue] = field(default_factory=dict)
     closed: list[tuple[int, str, str]] = field(default_factory=list)
     prs: list[tuple[str, str, str]] = field(default_factory=list)  # #257
+    filed: dict[int, tuple[str, datetime]] = field(default_factory=dict)  # by, at
     n: int = 0  # the iteration the last diagnose session was for
 
     def now(self) -> datetime:
@@ -224,13 +230,23 @@ class FakeWorld:
             return SessionResult("success", 2.0, 30, out)
         number = issue_number(self.n)
         if script.issue_exists:
-            self.issues[number] = Issue(
-                number,
-                f"https://github.com/o/r/issues/{number}",
-                script.title or f"Iteration {self.n}: widen the Window",
-                proposal() if script.body is None else script.body,
-            )
+            title = script.title or f"Iteration {self.n}: widen the Window"
+            body = proposal() if script.body is None else script.body
+            self.file_issue(number, title, body)
         return SessionResult("success", 2.0, 30, {"issue": number})
+
+    def file_issue(
+        self,
+        number: int,
+        title: str,
+        body: str = "",
+        author: str = ME,
+        created: datetime | None = None,
+    ) -> None:
+        """An issue on GitHub, filed by ``author`` at ``created`` (default now)."""
+        url = f"https://github.com/o/r/issues/{number}"
+        self.issues[number] = Issue(number, url, title, body)
+        self.filed[number] = (author, self.clock if created is None else created)
 
     def _implement(self, cwd: Path, script: Iter) -> SessionResult:
         for k in range(script.commits):
@@ -263,16 +279,23 @@ class FakeWorld:
     def read_issue(self, number: int) -> Issue | None:
         return self.issues.get(number)
 
-    def open_issues(self, title_prefix: str) -> list[Issue]:
+    def open_issues(self, title_prefix: str, since: datetime) -> list[Issue]:
         shut = {number for number, _, _ in self.closed}
         return [
             i
             for n, i in self.issues.items()
-            if n not in shut and i.title.startswith(title_prefix)
+            if n not in shut
+            and i.title.startswith(title_prefix)
+            and self.filed[n][0] == ME
+            and self.filed[n][1] >= since
         ]
 
     def close_issue(self, number: int, comment: str, label: str) -> None:
         self.closed.append((number, comment, label))
+
+    def find_pr(self, branch: str) -> str | None:
+        found = [k for k, (b, _, _) in enumerate(self.prs, 1) if b == branch]
+        return f"https://github.com/o/r/pull/{found[0]}" if found else None
 
     def open_draft_pr(self, branch: str, title: str, body_file: Path) -> str:
         self.prs.append((branch, title, body_file.read_text()))
@@ -288,28 +311,77 @@ def git(cwd: Path, *args: str) -> str:
     ).stdout.strip()
 
 
+# Git reads only this config, so the user's settings never leak in. The [core],
+# [gc], [maintenance] and [init] sections are for speed only: no fsync, no
+# background housekeeping, no hook samples copied into new repos.
+GITCONFIG = """\
+[user]
+\tname = Loop Test
+\temail = loop@example.com
+[commit]
+\tgpgsign = false
+[core]
+\tfsync = none
+[gc]
+\tauto = 0
+[maintenance]
+\tauto = false
+[init]
+\ttemplateDir = {empty}
+"""
+
+_template: Path | None = None  # a pristine origin.git and repo, built once
+
+
+def _repo_template() -> Path:
+    """Build ``origin.git`` and ``repo`` once per test process to copy from."""
+    global _template
+    if _template is None:
+        root = Path(tempfile.mkdtemp(prefix="loop-repo-"))
+        atexit.register(shutil.rmtree, root, ignore_errors=True)
+        (root / "empty").mkdir()
+        (root / "gitconfig").write_text(GITCONFIG.format(empty=root / "empty"))
+        env = {
+            **os.environ,
+            "GIT_CONFIG_GLOBAL": str(root / "gitconfig"),
+            "GIT_CONFIG_NOSYSTEM": "1",
+        }
+        origin, repo = root / "origin.git", root / "repo"
+        subprocess.run(
+            ["git", "init", "-q", "--bare", "-b", "main", str(origin)],
+            check=True,
+            env=env,
+        )
+        repo.mkdir()
+        (repo / ".gitignore").write_text(".claude/worktrees\ndata/\n")
+        (repo / "README.md").write_text("shadow trader\n")
+        for args in (
+            ("init", "-q", "-b", "main"),
+            ("add", "."),
+            ("commit", "-q", "-m", "initial"),
+            ("remote", "add", "origin", str(origin)),
+            ("push", "-q", "origin", "main"),
+        ):
+            subprocess.run(["git", *args], cwd=repo, check=True, env=env)
+        _template = root
+    return _template
+
+
 def make_repo(tmp: Path, monkeypatch) -> Path:
     """A ``main`` checkout with a bare ``origin``, ignoring as the real repo does.
 
-    Git reads only a throwaway config, so the user's settings never leak in.
+    Copied from a template built once, then pointed at its own ``origin``.
     """
+    template = _repo_template()
+    (tmp / "empty").mkdir()
+    (tmp / "gitconfig").write_text(GITCONFIG.format(empty=tmp / "empty"))
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp / "gitconfig"))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    (tmp / "gitconfig").write_text(
-        "[user]\n\tname = Loop Test\n\temail = loop@example.com\n"
-        "[commit]\n\tgpgsign = false\n"
+    origin, repo = tmp / "origin.git", tmp / "repo"
+    shutil.copytree(template / "origin.git", origin, symlinks=True)
+    shutil.copytree(template / "repo", repo, symlinks=True)
+    config = repo / ".git" / "config"
+    config.write_text(
+        config.read_text().replace(str(template / "origin.git"), str(origin))
     )
-    origin = tmp / "origin.git"
-    subprocess.run(
-        ["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True
-    )
-    repo = tmp / "repo"
-    repo.mkdir()
-    git(repo, "init", "-q", "-b", "main")
-    (repo / ".gitignore").write_text(".claude/worktrees\ndata/\n")
-    (repo / "README.md").write_text("shadow trader\n")
-    git(repo, "add", ".")
-    git(repo, "commit", "-q", "-m", "initial")
-    git(repo, "remote", "add", "origin", str(origin))
-    git(repo, "push", "-q", "origin", "main")
     return repo

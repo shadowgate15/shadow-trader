@@ -10,26 +10,23 @@ from pathlib import Path
 
 from loop import ledger
 from loop.judge import PROFITABLE, SAFE
+from loop.markdown import issue_link, num
+from loop.outcomes import KEPT, NOT_ACHIEVABLE, REJECTIONS, StopReason, verdict
 
 PATH = ledger.DIR / "report.md"
 
 # Why a run stopped, by StopReason value.
 _STOPS = {
-    "success": "the Incumbent is Profitable and Safe.",
-    "consecutive_rejections": "too many iterations in a row were not kept.",
-    "iteration_cap": "the run reached its iteration cap.",
-    "no_further_change": "the diagnose session proposed no further change.",
+    StopReason.SUCCESS: "the Incumbent is Profitable and Safe.",
+    StopReason.REJECTIONS: "too many iterations in a row were not kept.",
+    StopReason.ITERATION_CAP: "the run reached its iteration cap.",
+    StopReason.NO_FURTHER_CHANGE: "the diagnose session proposed no further change.",
 }
-NOT_ACHIEVABLE = "not achievable under current scope"
-
-
-def _num(x: float | None, places: int = 1) -> str:
-    return "—" if x is None else f"{x:,.{places}f}"
 
 
 def _mean_se(r: dict) -> str:
     a = r["aggregate"]
-    return f"{_num(a['mean'])} ± {_num(a['se'])}"
+    return f"{num(a['mean'])} ± {num(a['se'])}"
 
 
 def _repo_url(records: list[dict]) -> str | None:
@@ -45,26 +42,18 @@ def _commit(sha: str, repo_url: str | None) -> str:
     return short if repo_url is None else f"[{short}]({repo_url}/commit/{sha})"
 
 
-def _issue(r: dict) -> str:
-    issue = r["issue"]
-    if issue is None:
-        return "baseline" if r["n"] == 0 else "—"
-    return f"[#{issue['number']} {issue['title']}]({issue['url']})"
-
-
 def _yes(flag: bool) -> str:
     return "yes" if flag else "no"
 
 
 def title(run_id: str, stop: str) -> str:
     """The draft PR's title."""
-    verdict = "" if stop == "success" else f"; {NOT_ACHIEVABLE}"
-    return f"Loop run {run_id}: {stop}{verdict}"
+    return f"Loop run {run_id}: {verdict(stop)}"
 
 
 def _stop(stop: str) -> list[str]:
-    lines = ["## Stop reason", "", f"`{stop}`: {_STOPS[stop]}"]
-    if stop != "success":
+    lines = ["## Stop reason", "", f"`{stop}`: {_STOPS[StopReason(stop)]}"]
+    if stop != StopReason.SUCCESS:
         lines += ["", f"**The goal is {NOT_ACHIEVABLE}.**"]
     return lines
 
@@ -74,7 +63,7 @@ def _versus(base: dict, inc: dict) -> list[str]:
         "## Baseline vs final Incumbent",
         "",
         f"Baseline: iteration 0 at `{base['commit'][:7]}`. Final Incumbent: "
-        f"iteration {inc['n']} ({_issue(inc)}) at `{inc['commit'][:7]}`. "
+        f"iteration {inc['n']} ({issue_link(inc)}) at `{inc['commit'][:7]}`. "
         "Test net in pips.",
         "",
         "| Seed | Baseline net | Final net | Baseline Sharpe | Final Sharpe "
@@ -83,9 +72,9 @@ def _versus(base: dict, inc: dict) -> list[str]:
     ]
     for b, f in zip(base["seeds"], inc["seeds"], strict=True):
         lines.append(
-            f"| {b['seed']} | {_num(b['net_pips'])} | {_num(f['net_pips'])} | "
+            f"| {b['seed']} | {num(b['net_pips'])} | {num(f['net_pips'])} | "
             f"{b['sharpe']:.4f} | {f['sharpe']:.4f} | "
-            f"{_num(b['max_drawdown_pips'])} | {_num(f['max_drawdown_pips'])} |"
+            f"{num(b['max_drawdown_pips'])} | {num(f['max_drawdown_pips'])} |"
         )
     ba, fa = base["aggregate"], inc["aggregate"]
     n = len(inc["seeds"])
@@ -94,7 +83,7 @@ def _versus(base: dict, inc: dict) -> list[str]:
         "| Aggregate | Baseline | Final |",
         "| - | - | - |",
         f"| Mean ± SE | {_mean_se(base)} | {_mean_se(inc)} |",
-        f"| SD | {_num(ba['sd'])} | {_num(fa['sd'])} |",
+        f"| SD | {num(ba['sd'])} | {num(fa['sd'])} |",
         f"| Net-positive seeds | {ba['net_positive_seeds']}/{n} "
         f"| {fa['net_positive_seeds']}/{n} |",
         f"| Profitable | {_yes(base['profitable'])} | {_yes(inc['profitable'])} |",
@@ -116,14 +105,14 @@ def _criteria(inc: dict) -> list[str]:
     for name, c in inc["criteria"].items():
         rule = c["rule"].replace("|", "\\|")  # S3's |mean| would split the row
         lines.append(
-            f"| {name} | {rule} | {_num(c['value'], 4)} | "
-            f"{_num(c['threshold'], 4)} | {'pass' if c['passed'] else 'FAIL'} |"
+            f"| {name} | {rule} | {num(c['value'], 4)} | "
+            f"{num(c['threshold'], 4)} | {'pass' if c['passed'] else 'FAIL'} |"
         )
     return lines
 
 
 def _kept(records: list[dict], repo_url: str | None) -> list[str]:
-    kept = [r for r in records if r["outcome"] == "kept"]
+    kept = [r for r in records if r["outcome"] == KEPT]
     lines = ["## Kept iterations", ""]
     if not kept:
         return [*lines, "None: the final Incumbent is the baseline."]
@@ -133,9 +122,9 @@ def _kept(records: list[dict], repo_url: str | None) -> list[str]:
     ]
     for r in kept:
         lines.append(
-            f"| {r['n']} | {r['lever'] or '—'} | {_issue(r)} | "
+            f"| {r['n']} | {r['lever'] or '—'} | {issue_link(r)} | "
             f"{_commit(r['commit'], repo_url)} | {_mean_se(r)} | "
-            f"{_num(r['aggregate']['delta'])} |"
+            f"{num(r['aggregate']['delta'])} |"
         )
     return lines
 
@@ -143,7 +132,7 @@ def _kept(records: list[dict], repo_url: str | None) -> list[str]:
 def _rejections(records: list[dict]) -> list[str]:
     by_reason: dict[str, list[int]] = defaultdict(list)
     for r in records:
-        if r["outcome"] in ("rejected", "failed"):
+        if r["outcome"] in REJECTIONS:
             by_reason[r["reason"]].append(r["n"])
     lines = ["## Rejections", ""]
     if not by_reason:
@@ -179,7 +168,7 @@ def _cost(records: list[dict]) -> list[str]:
 
 
 def _entry(run_id: str, base: dict, inc: dict) -> list[str]:
-    hold = base["buy_and_hold"]
+    buy_and_hold = base["buy_and_hold"]
     a = inc["aggregate"]
     seeds = ", ".join(str(s["seed"]) for s in inc["seeds"])
     sharpe = sum(s["sharpe"] for s in inc["seeds"]) / len(inc["seeds"])
@@ -202,10 +191,11 @@ def _entry(run_id: str, base: dict, inc: dict) -> list[str]:
         "| | 5-seed mean ± SE net (pips) | Mean Sharpe | Worst max DD (pips) "
         "| Net-positive seeds | Verdict |",
         "|---|---|---|---|---|---|",
-        f"| Agent | {_mean_se(inc)} | {sharpe:.4f} | {_num(worst_dd)} | "
+        f"| Agent | {_mean_se(inc)} | {sharpe:.4f} | {num(worst_dd)} | "
         f"{a['net_positive_seeds']}/{len(inc['seeds'])} | {verdict} |",
-        f"| buy-and-hold | {_num(hold['net_pips'])} | {hold['sharpe']:.4f} | "
-        f"{_num(hold['max_drawdown_pips'])} | — | — |",
+        f"| buy-and-hold | {num(buy_and_hold['net_pips'])} | "
+        f"{buy_and_hold['sharpe']:.4f} | "
+        f"{num(buy_and_hold['max_drawdown_pips'])} | — | — |",
         "```",
     ]
 

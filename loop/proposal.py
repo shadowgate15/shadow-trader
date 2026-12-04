@@ -4,6 +4,8 @@ script's check of its shape to the comment that closes it with a verdict."""
 import re
 from dataclasses import dataclass
 
+from loop.markdown import criteria_lines, num
+
 SECTIONS = (
     "Diagnosis",
     "Lever",
@@ -63,10 +65,6 @@ def lever(issue: Issue) -> str | None:
     return next((line.strip() for line in lines if line.strip()), None)
 
 
-def _num(x: float | None, places: int = 1) -> str:
-    return "—" if x is None else f"{x:,.{places}f}"
-
-
 def closing_comment(record: dict, code: str) -> str:
     """The comment that closes an iteration's issue: outcome, reason, numbers,
     and where its code is (``code``: the commit or the ref)."""
@@ -81,23 +79,18 @@ def closing_comment(record: dict, code: str) -> str:
             "| - | - | - | - | - |",
         ]
         lines += [
-            f"| {s['seed']} | {_num(s['net_pips'])} | {s['sharpe']:.4f} | "
-            f"{_num(s['max_drawdown_pips'])} | {s['position_changes']} |"
+            f"| {s['seed']} | {num(s['net_pips'])} | {s['sharpe']:.4f} | "
+            f"{num(s['max_drawdown_pips'])} | {s['position_changes']} |"
             for s in record["seeds"]
         ]
         a = record["aggregate"]
         lines += [
             "",
-            f"Mean {_num(a['mean'])} ± {_num(a['se'])} SE; delta vs Incumbent "
-            f"{_num(a['delta'])}; keep threshold {_num(a['threshold'])}.",
+            f"Mean {num(a['mean'])} ± {num(a['se'])} SE; delta vs Incumbent "
+            f"{num(a['delta'])}; keep threshold {num(a['threshold'])}.",
             "",
         ]
-        for name, c in record["criteria"].items():
-            verdict = "pass" if c["passed"] else "FAIL"
-            lines.append(
-                f"- {name} {verdict}: {c['rule']} "
-                f"({_num(c['value'], 4)} vs {_num(c['threshold'], 4)})"
-            )
+        lines += criteria_lines(record["criteria"])
     else:
         lines.append("Not scored.")
     return "\n".join(lines) + "\n"

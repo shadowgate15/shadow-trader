@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from loop_world import PASSING, RUN_ID, SEEDS, FakeWorld, Seed, git, make_repo
+from loop_world import PASSING, RUN_ID, SEEDS, FakeWorld, Iter, Seed, git, make_repo
 
 from loop import Limits, PreflightError, StopReason, run
 
@@ -57,6 +57,16 @@ def test_a_failing_baseline_leaves_record_0_committed_and_pushed_on_the_branch(r
     assert git(repo, "rev-parse", f"origin/{BRANCH}") == git(repo, "rev-parse", BRANCH)
     assert git(repo, "status", "--porcelain") == ""
     assert git(repo, "rev-parse", "--abbrev-ref", "HEAD") == "main"
+
+
+def test_a_baseline_whose_seeds_disagree_on_buy_and_hold_fails_without_a_record(
+    repo,
+):
+    world = FakeWorld(scores={0: PASSING}, iterations={0: Iter(hold_drift=True)})
+    with pytest.raises(PreflightError, match=r"buy-and-hold .* seeds \[45\]"):
+        run(world, LIMITS, repo=repo)
+    assert git(repo, "log", "--format=%s", f"main..{BRANCH}") == ""
+    assert world.prs == []
 
 
 def test_every_seed_is_scored_from_the_worktree_into_its_own_out(repo):
