@@ -21,7 +21,7 @@ def row(time, segment, close, action=None, position=0.0, reward=None, tip=None):
         "close": close,
         "action": action,
         "position": position,
-        "reward": reward,
+        "net_pnl": reward,
         "cost_charged": 0.0,
         "bar_spread_cost": 1.5,
         "time_in_position": tip,
@@ -133,5 +133,5 @@ def test_strip_cells_count_each_segments_bars_and_sum_its_net_pips(tmp_path):
         {"segment": 3, "bars": 5, "net_pips": -1.75, "intensity": 1.0},
     ]
     assert sum(c["bars"] for c in cells) == trace.num_rows
-    rewards = [r for r in trace.column("reward").to_pylist() if r is not None]
+    rewards = [r for r in trace.column("net_pnl").to_pylist() if r is not None]
     assert sum(c["net_pips"] for c in cells) == sum(rewards)

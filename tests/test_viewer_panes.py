@@ -53,7 +53,7 @@ def pane_trace():
                 "close": 1.1001,
                 "action": action,
                 "position": position,
-                "reward": reward,
+                "net_pnl": reward,
                 "cost_charged": cost,
                 "bar_spread_cost": spread,
                 "time_in_position": tip,

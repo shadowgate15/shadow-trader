@@ -55,7 +55,7 @@ def position_trace():
                 "close": 1.1001,
                 "action": action,
                 "position": position,
-                "reward": reward,
+                "net_pnl": reward,
                 "cost_charged": cost,
                 "bar_spread_cost": 0.75,
                 "time_in_position": None if k in (0, 1, 7, 8, 9, 12) else 0,
